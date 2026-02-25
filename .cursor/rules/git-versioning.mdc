@@ -1,0 +1,27 @@
+---
+description: Git versioning convention for local rollback
+alwaysApply: true
+---
+
+# Git Versioning
+
+This project uses local git for rollback only (no remote).
+
+## When the user says "push til git" (or similar)
+
+1. `git add .`
+2. Commit with a short descriptive message prefixed by the new version: `vX.Y.Z: description`
+3. Tag the commit with the new version: `git tag vX.Y.Z`
+
+## Version scheme
+
+- Patch bump per commit: `v1.0.0` → `v1.0.1` → `v1.0.2` → ...
+- Find current version: `git tag --sort=-v:refname | head -1`
+
+## Rollback
+
+When the user says "rull tilbake" (or similar):
+
+1. Show recent tags: `git log --oneline --decorate -10`
+2. Ask which version to roll back to (if ambiguous)
+3. `git checkout <tag>` or `git reset --hard <tag>` as appropriate
