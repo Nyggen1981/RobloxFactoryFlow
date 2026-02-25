@@ -26,13 +26,14 @@ Every FactoryAPI call returns **{ success = boolean, reason = string, data = opt
 
 ### 1.4 FactoryAPI V1 — full control
 
-- **Node:** `placeNode(config)` (config: type, position, orientation?, attributes?), `removeNode(player, nodeId)` or `removeNode(instance)` (sikker fjerning ut fra Workspace-instans), `removeNodeByInstance(instance)`, `getNode(nodeId)`, `getAllNodes()`, `getNodeIds()`, `canAfford(nodeType, playerInventory)` (sjekk byggekostnad mot beholdning).
-- **Connections:** `connectNodes(outputNodeId, inputNodeId)`, `disconnectNodes(connectionId)` (connectionId = `"fromNodeId->toNodeId"`), `getConnections()`.
-- **Recipe:** `setRecipe(nodeId, recipeId)`, `clearRecipe(nodeId)`.
-- **Attributes:** `setAttribute(nodeId, key, value)`, `getAttributes(nodeId)` (validated against NodeDefinitions).
+- **Node:** `placeNode(config)` (config: type, position, orientation?, attributes?), `bulkPlaceNodes(configs)` (batch-plassering med beginBuild/endBuild), `removeNode(player, nodeId)` or `removeNode(instance)` (sikker fjerning ut fra Workspace-instans), `removeNodeByInstance(instance)`, `getNode(nodeId)`, `getAllNodes()`, `getNodeIds()`, `canAfford(nodeType, playerInventory)` (sjekk byggekostnad mot beholdning).
+- **Connections:** `connectNodes(player, outputNodeId, inputNodeId)`, `disconnectNodes(player, connectionId)` (connectionId = `"fromNodeId->toNodeId"`), `getConnections()`.
+- **Recipe:** `setRecipe(player, nodeId, recipeId)`, `clearRecipe(player, nodeId)`. Returns descriptive error if recipe not found.
+- **Attributes:** `setAttribute(player, nodeId, key, value)`, `getAttributes(nodeId)` (validated against NodeDefinitions).
 - **State / inventory:** `getNodeState(nodeId)`, `getInventory(nodeId)`.
 - **Snapshot:** `getWorldSnapshot()` — nodes, connections, attributes, recipes, inventory, state; no workspace dependency for structure.
-- **Events:** `FactoryAPI.subscribe(eventName, callback)` (alias: `on()`). Supported: nodePlaced, nodeRemoved, connectionAdded, connectionRemoved, flowConnected, recipeSet, nodeStateChanged, inventoryChanged, itemProduced, itemMoved, nodeStarved, nodeBlocked, flowResumed, connectionsUpdated.
+- **Events:** `FactoryAPI.subscribe(eventName, callback)` (alias: `on()`). Returns `true` on success. Supported events listed in `FactoryAPI.EVENTS`: nodePlaced, nodeRemoved, nodeCreated, connectionAdded, connectionRemoved, connectionsUpdated, flowConnected, recipeSet, nodeStateChanged, inventoryChanged, itemProduced, itemMoved, nodeStarved, nodeBlocked, flowResumed, attributesChanged, nodeMoved, worldSnapshot, routingDecision.
+- **Validation:** All API calls return `{ success = false, reason = "descriptive message" }` on invalid input (missing fields, NaN positions, unknown recipes, etc.).
 
 ### 1.5 placeNode flow (handler contract)
 
@@ -47,6 +48,22 @@ Every FactoryAPI call returns **{ success = boolean, reason = string, data = opt
 5. Optional: set `node.ownerId` from `config.ownerId`, emit `nodePlaced`, then return `node.id`.
 
 API return: `{ success = true, data = { nodeId = nodeId } }`. Instance is not exposed in the API.
+
+### 1.6 bulkPlaceNodes(configs)
+
+Batch-plassering av mange noder. Wrapper `FactoryEngine.beginBuild()` / `endBuild()` slik at simulering pauses og connections bygges én gang.
+
+```lua
+local result = FactoryAPI.bulkPlaceNodes({
+    { type = "Conveyor", position = Vector3.new(10, 0, 0) },
+    { type = "Conveyor", position = Vector3.new(14, 0, 0) },
+    { type = "UniversalMachine", position = Vector3.new(18, 0, 0), attributes = { RecipeId = "IronSmelt" } },
+})
+-- result.data.nodeIds = { "Node_10_0_0", "Node_14_0_0", "Node_18_0_0" }
+-- result.data.errors = nil (or list of { index, reason })
+```
+
+Emitter `connectionsUpdated` etter at alle noder er plassert og connections er bygget.
 
 ---
 

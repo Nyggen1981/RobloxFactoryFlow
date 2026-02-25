@@ -58,12 +58,16 @@ function VisualSystem.setup(instance, node)
 	table.insert(VisualSystem._bindings, { instance = instance, node = node, label = label })
 end
 
+local NO_COLOR_CHANGE = { RoutingNode = true, SinkNode = true, StorageNode = true }
+
 -- Update single binding: color + text from node state (read-only).
 function VisualSystem.update(instance, node, label)
 	if not instance or not node then return end
 	local state = node.getState and node:getState() or "idle"
-	local color = COLORS[state] or COLORS.idle
-	setInstanceColor(instance, color)
+	if not NO_COLOR_CHANGE[node.flowType] then
+		local color = COLORS[state] or COLORS.idle
+		setInstanceColor(instance, color)
+	end
 	if label then
 		label.Text = node.getDebugText and node:getDebugText() or ""
 	end

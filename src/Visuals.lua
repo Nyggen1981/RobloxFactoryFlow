@@ -56,10 +56,13 @@ function Visuals.unbind(node)
 end
 
 function Visuals.update()
+	local NO_COLOR_CHANGE = { RoutingNode = true, SinkNode = true, StorageNode = true }
 	for _, binding in pairs(Visuals._bindings) do
 		local state = binding.node:getState()
-		local color = COLORS[state] or COLORS.idle
-		binding.part.Color = color
+		if not NO_COLOR_CHANGE[binding.node.flowType] then
+			local color = COLORS[state] or COLORS.idle
+			binding.part.Color = color
+		end
 		if Visuals.showCounters and binding.node.getDebugText then
 			local label = ensureLabel(binding)
 			label.Text = binding.node:getDebugText()

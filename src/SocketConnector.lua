@@ -861,17 +861,6 @@ function SocketConnector.scanAndConnect()
 		})
 	end
 
-	-- Diagnostic: dump RoutingNode outputs after scanAndConnect
-	for nodeId, node in pairs(nodes) do
-		if node.flowType == "RoutingNode" and #(node._outputs or {}) > 0 then
-			local parts = {}
-			for i, out in ipairs(node._outputs) do
-				table.insert(parts, string.format("out%d=%s slot=%s", i, tostring(out.node and out.node.id or "?"), tostring(out.filterSlot)))
-			end
-			print(string.format("[ScanResult] node=%s outputs=%d %s", tostring(nodeId), #node._outputs, table.concat(parts, " | ")))
-		end
-	end
-
 	-- Hard assertion: duplicate edges in engine graph (runtime).
 	for nodeId, node in pairs(nodes) do
 		local seen = {}

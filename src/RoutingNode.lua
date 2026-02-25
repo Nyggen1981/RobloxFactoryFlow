@@ -299,28 +299,6 @@ function RoutingNode:tryTakeItem(requestingNode)
 	end
 
 	-- Splitter: 1 inn, mange ut – filter + round-robin (use uniqueOutputs)
-	if not self._splitterDiagDone and #uniqueOutputs > 1 then
-		self._splitterDiagDone = true
-		local parts = {}
-		for i, outEntry in ipairs(uniqueOutputs) do
-			local node = outEntry and outEntry.node
-			local f = self._outputFilters[node]
-			if f == nil and self._defaultFilters then
-				local slot = outEntry.filterSlot or i
-				f = self._defaultFilters[slot] or self._defaultFilters[i]
-			end
-			local socketName = outEntry.socketName or "?"
-		table.insert(parts, string.format("out%d=%s slot=%s socket=%s filter=%s", i, tostring(node and node.id or "?"), tostring(outEntry.filterSlot), tostring(socketName), tostring(f)))
-		end
-		local defParts = {}
-		if self._defaultFilters then
-			for k, v in pairs(self._defaultFilters) do
-				table.insert(defParts, tostring(k) .. "=" .. tostring(v))
-			end
-		end
-		print(string.format("[SplitterDiag] node=%s outputs=%d %s defaults={%s}",
-			tostring(self.id), #uniqueOutputs, table.concat(parts, " | "), table.concat(defParts, ", ")))
-	end
 	for i, outEntry in ipairs(uniqueOutputs) do
 		if outEntry and outEntry.node == requestingNode then
 			local filterSlot = outEntry.filterSlot

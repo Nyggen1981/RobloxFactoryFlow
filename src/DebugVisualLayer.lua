@@ -314,9 +314,12 @@ local function updateBinding(binding)
 		local hasItems = (totalQ > 0)
 		local conveyorColor = full and CONVEYOR_FULL_COLOR or (hasItems and CONVEYOR_HAS_ITEMS_COLOR) or CONVEYOR_EMPTY_COLOR
 		setInstanceColorsSplit(instance, conveyorColor, conveyorColor)
-	elseif node.flowType == "ProcessorNode" or node.flowType == "StorageNode" then
-		-- Maskin/storage: av = alt grått. På + inaktiv = hvit. På + aktiv = grønn (som conveyors).
-		local isOff = not node._recipe and not node._isStorage
+	elseif node.flowType == "StorageNode" then
+		-- Storage: alltid hvit (som merger/splitter), aldri grønn.
+		setInstanceColorsSplit(instance, MACHINE_ON_BASE_COLOR, EMPTY_OR_OFF_COLOR)
+	elseif node.flowType == "ProcessorNode" then
+		-- Maskin: av = alt grått. På + inaktiv = hvit. På + aktiv = grønn.
+		local isOff = not node._recipe
 		if isOff then
 			setInstanceColorsSplit(instance, MACHINE_OFF_COLOR, nil)
 		else
@@ -327,15 +330,9 @@ local function updateBinding(binding)
 				setInstanceColorsSplit(instance, MACHINE_ON_BASE_COLOR, EMPTY_OR_OFF_COLOR)
 			end
 		end
-	elseif node.flowType == "RoutingNode" then
-		-- Merger/Splitter: grønn når noen innganger har varer tilgjengelig (samsvar med conveyors som har items).
-		local hasItemsUpstream = false
-		for _, up in ipairs(node._inputs or {}) do
-			local n = (up.getAvailableCount and up:getAvailableCount()) or 0
-			if n and n > 0 then hasItemsUpstream = true break end
-		end
-		local routeColor = hasItemsUpstream and CONVEYOR_HAS_ITEMS_COLOR or CONVEYOR_EMPTY_COLOR
-		setInstanceColor(instance, routeColor)
+	elseif node.flowType == "RoutingNode" or node.flowType == "SinkNode" then
+		-- Merger/Splitter/Sink: alltid hvit, aldri grønn.
+		setInstanceColor(instance, CONVEYOR_EMPTY_COLOR)
 	else
 		setInstanceColor(instance, color)
 	end

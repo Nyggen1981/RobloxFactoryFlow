@@ -134,27 +134,47 @@ end
 
 -- NODE CONTROL
 
+-- Validate position is finite (no NaN/Inf).
+local function isFiniteVector3(v)
+	if typeof(v) == "Vector3" then
+		return v.X == v.X and v.Y == v.Y and v.Z == v.Z
+			and math.abs(v.X) < 1e9 and math.abs(v.Y) < 1e9 and math.abs(v.Z) < 1e9
+	end
+	if typeof(v) == "CFrame" then
+		local p = v.Position
+		return p.X == p.X and p.Y == p.Y and p.Z == p.Z
+			and math.abs(p.X) < 1e9 and math.abs(p.Y) < 1e9 and math.abs(p.Z) < 1e9
+	end
+	return false
+end
+
 -- placeNode(config): config = { type|nodeType, position|cframe, orientation?, attributes?, ownerId? }. Handler receives full config.
 function FactoryAPI.placeNode(config)
 	if type(config) ~= "table" then return err("config must be table") end
 	local nodeType = config.type or config.nodeType
 	local position = config.position or config.cframe
-	if not nodeType or type(nodeType) ~= "string" or #nodeType == 0 then return err("invalid or missing type") end
-	if #nodeType > MAX_STRING_LEN then return err("type too long") end
-	if not position then return err("invalid or missing position") end
-	if typeof(position) ~= "Vector3" and typeof(position) ~= "CFrame" then return err("position/cframe must be Vector3 or CFrame") end
+	if not nodeType or type(nodeType) ~= "string" or #nodeType == 0 then return err("missing or empty 'type' (prefab name, e.g. 'Conveyor', 'UniversalMachine')") end
+	if #nodeType > MAX_STRING_LEN then return err("type too long (max " .. MAX_STRING_LEN .. " chars)") end
+	if not position then return err("missing 'position' or 'cframe' (Vector3 or CFrame required)") end
+	if typeof(position) ~= "Vector3" and typeof(position) ~= "CFrame" then return err("position/cframe must be Vector3 or CFrame, got " .. typeof(position)) end
+	if not isFiniteVector3(position) then return err("position contains NaN or Inf") end
+	if config.orientation ~= nil and type(config.orientation) ~= "number" then return err("orientation must be a number (radians) or nil") end
 	if type(config.attributes) == "table" then
 		local attOk, attErr = validateAttributesTable(config.attributes)
 		if not attOk then return err(attErr) end
 	end
 	local handler = FactoryAPI._placeNodeHandler
-	if not handler or type(handler) ~= "function" then return err("placeNode handler not set") end
+	if not handler or type(handler) ~= "function" then return err("placeNode handler not set — call FactoryAPI.setPlaceNodeHandler() first") end
 	local handlerConfig = table.clone(config)
 	handlerConfig.type = handlerConfig.type or handlerConfig.nodeType
 	handlerConfig.position = handlerConfig.position or handlerConfig.cframe
-	local nodeId = handler(handlerConfig)
-	if not nodeId then return err("place failed") end
-	if type(nodeId) ~= "string" or #nodeId == 0 then return err("place failed (invalid nodeId)") end
+	local nodeId
+	local handlerOk, handlerErr = pcall(function()
+		nodeId = handler(handlerConfig)
+	end)
+	if not handlerOk then return err("placeNode handler error: " .. tostring(handlerErr)) end
+	if not nodeId then return err("place failed — handler returned nil (prefab '" .. tostring(nodeType) .. "' may not exist in ReplicatedStorage.Prefabs)") end
+	if type(nodeId) ~= "string" or #nodeId == 0 then return err("place failed (handler returned invalid nodeId: " .. tostring(nodeId) .. ")") end
 	if type(config.attributes) == "table" then
 		for k, v in pairs(config.attributes) do
 			if k and type(k) == "string" then
@@ -165,6 +185,31 @@ function FactoryAPI.placeNode(config)
 	end
 	invalidateSnapshotCache()
 	return ok({ nodeId = nodeId })
+end
+
+-- Bulk-place many nodes efficiently. Wraps beginBuild/endBuild so simulation pauses and
+-- connections are built once at the end. Each config follows the same format as placeNode.
+-- Returns { success, data = { nodeIds = {}, errors = {} } }.
+function FactoryAPI.bulkPlaceNodes(configs)
+	if type(configs) ~= "table" then return err("configs must be a table (array of placeNode configs)") end
+	if #configs == 0 then return ok({ nodeIds = {}, errors = {} }) end
+	local FactoryEngine = require(script.Parent.FactoryEngine)
+	FactoryEngine.beginBuild()
+	local nodeIds = {}
+	local errors = {}
+	for i, config in ipairs(configs) do
+		local r = FactoryAPI.placeNode(config)
+		if r.success and r.data then
+			table.insert(nodeIds, r.data.nodeId)
+		else
+			table.insert(errors, { index = i, reason = r.reason or "unknown" })
+		end
+		if i % 50 == 0 then task.wait(0) end
+	end
+	FactoryEngine.endBuild()
+	invalidateSnapshotCache()
+	EventHub.emit("connectionsUpdated", { source = "bulkPlaceNodes", count = #nodeIds })
+	return ok({ nodeIds = nodeIds, errors = #errors > 0 and errors or nil })
 end
 
 function FactoryAPI.getNode(nodeId)
@@ -354,13 +399,30 @@ function FactoryAPI.disconnectNodes(player, connectionId)
 	return ok(nil)
 end
 
--- EVENTS: subscribe(eventName, callback). Alias: on()
+-- Supported event names for subscribe/on. External systems can listen for these.
+FactoryAPI.EVENTS = {
+	"nodePlaced", "nodeRemoved", "nodeCreated",
+	"connectionAdded", "connectionRemoved", "connectionsUpdated", "flowConnected",
+	"recipeSet", "nodeStateChanged", "inventoryChanged",
+	"itemProduced", "itemMoved", "nodeStarved", "nodeBlocked", "flowResumed",
+	"attributesChanged", "nodeMoved", "worldSnapshot", "routingDecision",
+}
+
+-- EVENTS: subscribe(eventName, callback). Alias: on(). Returns true on success.
 function FactoryAPI.subscribe(eventName, callback)
-	if not eventName or type(callback) ~= "function" then return end
+	if type(eventName) ~= "string" or #eventName == 0 then
+		warn("[FactoryAPI.subscribe] eventName must be a non-empty string")
+		return false
+	end
+	if type(callback) ~= "function" then
+		warn("[FactoryAPI.subscribe] callback must be a function")
+		return false
+	end
 	EventHub.subscribe(eventName, callback)
+	return true
 end
 function FactoryAPI.on(eventName, callback)
-	FactoryAPI.subscribe(eventName, callback)
+	return FactoryAPI.subscribe(eventName, callback)
 end
 
 -- Spawn node: FactoryAPI.spawnNode(player, config). Validates player and injects config.ownerId = player.UserId.
@@ -392,8 +454,9 @@ end
 -- CONNECTION CONTROL. When player is nil (server-internal), ownership and rate limit are skipped.
 -- SocketConnector does NOT call this; it calls Flow.connect directly. No pcall around flow.connect so errors surface.
 function FactoryAPI.connectNodes(player, outputNodeId, inputNodeId)
-	if not validateNodeId(outputNodeId) then return err("invalid outputNodeId") end
-	if not validateNodeId(inputNodeId) then return err("invalid inputNodeId") end
+	if not validateNodeId(outputNodeId) then return err("invalid outputNodeId (must be non-empty string)") end
+	if not validateNodeId(inputNodeId) then return err("invalid inputNodeId (must be non-empty string)") end
+	if outputNodeId == inputNodeId then return err("cannot connect node to itself") end
 	if player and not checkRateLimit(player) then return err("RateLimited") end
 	local outNode, er = requireOwnership(player, outputNodeId, "connectNodes")
 	if not outNode then return er end
@@ -401,10 +464,10 @@ function FactoryAPI.connectNodes(player, outputNodeId, inputNodeId)
 	if not inNode then return er2 end
 	local flow = FactoryAPI._flow
 	if not flow or not flow.connect then return err("flow not set") end
-	-- flow.connect expects (fromNode, toNode, filterSlot) and mutates node._outputs / node._inputs directly.
 	local result = flow.connect(outNode, inNode, nil)
-	if not result then return err("connect failed") end
+	if not result then return err("connect failed (flow.connect returned nil)") end
 	if not result.success then return err(result.reason or "connect failed") end
+	EventHub.emit("connectionAdded", { fromNodeId = outputNodeId, toNodeId = inputNodeId, connectionId = outputNodeId .. "->" .. inputNodeId })
 	invalidateSnapshotCache()
 	return ok(nil)
 end
@@ -414,12 +477,12 @@ function FactoryAPI.removeNode(playerOrInstance, nodeId)
 	if nodeId == nil then
 		return FactoryAPI.removeNodeByInstance(playerOrInstance)
 	end
-	if not validateNodeId(nodeId) then return err("invalid nodeId") end
+	if not validateNodeId(nodeId) then return err("invalid nodeId (must be non-empty string, max " .. MAX_NODE_ID_LEN .. " chars)") end
 	if playerOrInstance and not checkRateLimit(playerOrInstance) then return err("RateLimited") end
 	local node, er = requireOwnership(playerOrInstance, nodeId, "removeNode")
 	if not node then return er end
 	local handler = FactoryAPI._removeNodeHandler
-	if not handler or type(handler) ~= "function" then return err("remove handler not set") end
+	if not handler or type(handler) ~= "function" then return err("removeNode handler not set — call FactoryAPI.setRemoveNodeHandler() first") end
 	local e = pcallErr(function() handler(nodeId) end)
 	if e then return e end
 	invalidateSnapshotCache()
@@ -481,15 +544,16 @@ end
 
 -- RECIPE CONTROL
 function FactoryAPI.setRecipe(player, nodeId, recipeId)
-	if not validateNodeId(nodeId) then return err("invalid nodeId") end
+	if not validateNodeId(nodeId) then return err("invalid nodeId (must be non-empty string)") end
 	if player and not checkRateLimit(player) then return err("RateLimited") end
 	local node, er = requireOwnership(player, nodeId, "setRecipe")
 	if not node then return er end
-	if not node.setRecipe then return err("node does not support setRecipe") end
+	if not node.setRecipe then return err("node '" .. tostring(nodeId) .. "' does not support setRecipe (flowType=" .. tostring(node.flowType) .. ")") end
 	local recipe = nil
 	if recipeId and recipeId ~= "" and recipeId ~= "NONE" then
-		if type(recipeId) ~= "string" or #recipeId > MAX_STRING_LEN then return err("invalid recipeId") end
+		if type(recipeId) ~= "string" or #recipeId > MAX_STRING_LEN then return err("invalid recipeId (must be non-empty string, max " .. MAX_STRING_LEN .. " chars)") end
 		recipe = RecipeDefinitions.getRecipe(tostring(recipeId))
+		if not recipe then return err("recipe '" .. tostring(recipeId) .. "' not found in RecipeDefinitions") end
 	end
 	local e = pcallErr(function() node:setRecipe(recipe) end)
 	if e then return e end
