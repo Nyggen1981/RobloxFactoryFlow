@@ -32,11 +32,7 @@ function DevRunner.run()
 	end
 
 	runEvent.OnServerEvent:Connect(function(player, testName)
-		print("[DevRunner] Received test request:", tostring(testName), "from", player.Name)
-		if not testName or type(testName) ~= "string" then
-			warn("[DevRunner] Invalid testName, ignoring")
-			return
-		end
+		if not testName or type(testName) ~= "string" then return end
 		FactoryAPITest.runTest(testName)
 	end)
 
@@ -47,14 +43,8 @@ function DevRunner.run()
 		clearItemsRE.Parent = ReplicatedStorage
 	end
 	clearItemsRE.OnServerEvent:Connect(function(player)
-		warn("[Factory] Clear All Items utført av " .. tostring(player.Name) .. " – alle belter og maskiner tømt.")
-		local r = FactoryAPI.clearAllItems()
-		if not r or not r.success then
-			warn("[Factory] clearAllItems feilet:", r and r.reason or "unknown")
-		end
+		FactoryAPI.clearAllItems()
 	end)
-
-	print("[DevRunner] Dev test panel enabled (RunDevTest RemoteEvent ready)")
 end
 
 return DevRunner

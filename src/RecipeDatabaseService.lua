@@ -10,7 +10,6 @@
 local FactoryDatabaseService = require(script.Parent.FactoryDatabaseService)
 local okRU, ResourceUtil = pcall(require, script.Parent:FindFirstChild("ResourceUtil"))
 if not okRU then
-	warn("[RecipeDatabaseService] ResourceUtil not found — resource filtering disabled. Ensure Rojo synced ResourceUtil.lua")
 	ResourceUtil = nil
 end
 

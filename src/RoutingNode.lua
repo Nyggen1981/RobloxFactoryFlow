@@ -59,7 +59,7 @@ function RoutingNode:prepareUpdate(dt: number)
 	self._willHaveSpaceThisTick = (hasInputs and hasDownstream)
 	if isMergerMode(self) and hasInputs and not hasDownstream and not self._warnedNoOutput then
 		self._warnedNoOutput = true
-		warn("[Flow] Merger (node " .. tostring(self.id) .. ") has no downstream. Connect its OutputSocket within 1.5 studs to a conveyor or machine – otherwise the merger never pulls and everything backs up.")
+		if LogConfig.shouldLogFlow() then warn("[Flow] Merger (node " .. tostring(self.id) .. ") has no downstream.") end
 	end
 end
 
@@ -93,7 +93,7 @@ local function getUniqueOutputs(self)
 			table.insert(uniqueOutputs, output)
 			seen[id] = true
 		else
-			print("[MultiSocketSameDownstream] node=" .. tostring(self.id) .. " downstream=" .. tostring(id))
+			if LogConfig.shouldLogFlow() then print("[MultiSocketSameDownstream] node=" .. tostring(self.id) .. " downstream=" .. tostring(id)) end
 		end
 	end
 	return uniqueOutputs
@@ -183,7 +183,7 @@ local function pullOneFromUpstream(self)
 	if #inputs == 0 then
 		if #(self._outputs or {}) > 0 and not self._warnedNoInput then
 			self._warnedNoInput = true
-			warn("[Flow] RoutingNode has no upstream. Connect Transport/Processor OutputSocket within 1.5 studs.")
+			if LogConfig.shouldLogFlow() then warn("[Flow] RoutingNode has no upstream.") end
 		end
 		return nil, nil, nil, nil
 	end
@@ -194,7 +194,7 @@ local function pullOneFromUpstream(self)
 		local id = input and input.id or nil
 		if not id then continue end
 		if seen[id] then
-			print("[MultiSocketSameUpstream] node=" .. tostring(self.id) .. " upstream=" .. tostring(id))
+			if LogConfig.shouldLogFlow() then print("[MultiSocketSameUpstream] node=" .. tostring(self.id) .. " upstream=" .. tostring(id)) end
 		else
 			seen[id] = true
 			table.insert(uniqueInputs, input)
@@ -267,7 +267,7 @@ function RoutingNode:tryTakeItem(requestingNode)
 		if n == 0 then
 			if not self._warnedNoInput then
 				self._warnedNoInput = true
-				warn("[Flow] Merger (node " .. tostring(self.id) .. ") has no upstream. Connect conveyors/machines OutputSockets within 1.5 studs of the merger's InputSockets.")
+				if LogConfig.shouldLogFlow() then warn("[Flow] Merger (node " .. tostring(self.id) .. ") has no upstream.") end
 			end
 			return nil, nil, nil, nil
 		end

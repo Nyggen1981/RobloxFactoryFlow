@@ -74,13 +74,6 @@ function DevEventLogger.start()
 		end
 	end)
 
-	FactoryAPI.on("flowConnected", function(data)
-		if not data or not traceOnly() then return end
-		local fromId = data.fromNodeId or "?"
-		local toId = data.toNodeId or "?"
-		print("[FactoryEvent] flowConnected: from", fromId, "to", toId)
-	end)
-
 	FactoryAPI.on("worldSnapshot", function(data)
 		if not data or not data.nodes or not traceOnly() then return end
 		local nodes = data.nodes
@@ -171,7 +164,7 @@ function DevEventLogger.start()
 		end
 	end)
 
-	print("[DevEventLogger] Subscribed to FactoryAPI events")
+	-- (DevEventLogger ready — silent)
 	-- Single initial world snapshot so dev tools can reconstruct the world
 	if FactoryAPI.emitWorldSnapshot then
 		FactoryAPI.emitWorldSnapshot()

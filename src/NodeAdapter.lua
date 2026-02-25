@@ -35,14 +35,61 @@ function NodeAdapter.toPublic(internalNode, context)
 	local inst = internalNode.instance
 	-- Prefab name (safest available source)
 	local prefab = internalNode.prefabName or internalNode.prefab or (inst and inst.Name)
+	-- Itemized inventory: { itemId = count, ... }
+	local inventory = {}
+	if internalNode._inventory and type(internalNode._inventory) == "table" then
+		for itemId, count in pairs(internalNode._inventory) do
+			if count and count > 0 then
+				inventory[tostring(itemId)] = count
+			end
+		end
+	end
+	if internalNode._outputQueue and type(internalNode._outputQueue) == "table" then
+		for _, entry in ipairs(internalNode._outputQueue) do
+			local id = (type(entry) == "table" and entry.itemId) or entry
+			if id then
+				id = tostring(id)
+				inventory[id] = (inventory[id] or 0) + 1
+			end
+		end
+	end
+	-- Queue summary for transport nodes
+	local queueItems = {}
+	if internalNode._queue and type(internalNode._queue) == "table" then
+		for _, entry in ipairs(internalNode._queue) do
+			if type(entry) == "table" and entry.itemId then
+				local id = tostring(entry.itemId)
+				queueItems[id] = (queueItems[id] or 0) + 1
+			end
+		end
+	end
+	-- Merge queue items into inventory view for transport nodes
+	if internalNode.flowType == "TransportNode" then
+		for id, count in pairs(queueItems) do
+			inventory[id] = (inventory[id] or 0) + count
+		end
+	end
+
+	local capacity = nil
+	if type(internalNode._capacity) == "number" then capacity = internalNode._capacity end
+
+	local powered = nil
+	if internalNode._powered ~= nil then powered = internalNode._powered end
+
+	local crafting = internalNode._crafting == true
+
 	local public = {
 		id = internalNode.id,
 		type = internalNode.flowType,
 		nodeType = internalNode.nodeType or internalNode.flowType or "Unknown",
 		state = state,
 		inventoryCount = inventoryCount,
+		inventory = inventory,
 		inputCount = inputCount,
 		outputCount = outputCount,
+		capacity = capacity,
+		powered = powered,
+		crafting = crafting,
 		attributes = {},
 	}
 	if type(prefab) == "string" then
@@ -123,6 +170,22 @@ function NodeAdapter.toPublic(internalNode, context)
 	end
 	public.attributes.flowState = (internalNode.getFlowState and type(internalNode.getFlowState) == "function") and internalNode:getFlowState() or nil
 	public.attributes.flowReason = (internalNode.getFlowReason and type(internalNode.getFlowReason) == "function") and internalNode:getFlowReason() or nil
+	-- Connected node IDs
+	local inputIds = {}
+	if internalNode._inputs then
+		for _, n in ipairs(internalNode._inputs) do
+			if n and n.id then table.insert(inputIds, n.id) end
+		end
+	end
+	local outputIds = {}
+	if internalNode._outputs then
+		for _, out in ipairs(internalNode._outputs) do
+			local n = out and out.node
+			if n and n.id then table.insert(outputIds, n.id) end
+		end
+	end
+	public.inputs = inputIds
+	public.outputs = outputIds
 	return public
 end
 

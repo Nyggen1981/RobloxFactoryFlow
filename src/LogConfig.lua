@@ -8,7 +8,7 @@
 
 local LogConfig = {}
 
-LogConfig.LOG_LEVEL = "runtime"
+LogConfig.LOG_LEVEL = "quiet"
 LogConfig._frameSeenLogs = {}
 LogConfig._pullTraceWindowUntil = {}
 local PULL_TRACE_WINDOW_DURATION = 0.2

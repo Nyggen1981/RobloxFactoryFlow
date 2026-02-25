@@ -284,7 +284,7 @@ hintLayout.SortOrder = Enum.SortOrder.LayoutOrder
 hintLayout.VerticalAlignment = Enum.VerticalAlignment.Center
 hintLayout.Parent = hintBar
 
-local debugActive = true -- matches server default (Flow.Debug = true)
+local debugActive = false
 
 local function createHintLabel(name, text, order, parent)
 	local lbl = Instance.new("TextLabel")
@@ -306,6 +306,7 @@ local function createHintLabel(name, text, order, parent)
 	return lbl
 end
 
+local snifferHint = createHintLabel("SnifferHint", "[F5] Filter", 0, hintBar)
 local buildHint = createHintLabel("BuildHint", "[B] Build", 1, hintBar)
 local editorHint = createHintLabel("EditorHint", "[F6] Editor", 2, hintBar)
 local debugHint = createHintLabel("DebugHint", "[F7] Debug", 3, hintBar)
@@ -332,12 +333,16 @@ local rotateHintCorner = Instance.new("UICorner")
 rotateHintCorner.CornerRadius = UDim.new(0, 6)
 rotateHintCorner.Parent = rotateHint
 
--- Debug toggle RemoteEvent
-local toggleDebugRE = ReplicatedStorage:FindFirstChild("ToggleDebugVisuals")
-if not toggleDebugRE then
-	toggleDebugRE = Instance.new("RemoteEvent")
-	toggleDebugRE.Name = "ToggleDebugVisuals"
-	toggleDebugRE.Parent = ReplicatedStorage
+-- Debug toggle RemoteEvent (server creates it; client waits)
+local toggleDebugRE = ReplicatedStorage:WaitForChild("ToggleDebugVisuals", 10)
+
+-- Verbose event filter toggle (F5)
+local verboseActive = false
+local verboseRE = ReplicatedStorage:WaitForChild("ToggleVerboseEvents", 10)
+
+local function updateFilterHint()
+	snifferHint.Text = verboseActive and "   [F5] Filter (all)   " or "   [F5] Filter   "
+	snifferHint.BackgroundColor3 = verboseActive and Color3.fromRGB(80, 50, 80) or Color3.fromRGB(40, 50, 60)
 end
 
 local function updateDebugHint()
@@ -531,9 +536,15 @@ if not removeRemote or not removeRemote:IsA("RemoteEvent") then
 end
 
 UserInputService.InputBegan:Connect(function(input, gameProcessed)
+	if input.KeyCode == Enum.KeyCode.F5 then
+		verboseActive = not verboseActive
+		if verboseRE then verboseRE:FireServer(verboseActive) end
+		updateFilterHint()
+		return
+	end
 	if input.KeyCode == Enum.KeyCode.F7 then
 		debugActive = not debugActive
-		toggleDebugRE:FireServer(debugActive)
+		if toggleDebugRE then toggleDebugRE:FireServer(debugActive) end
 		updateDebugHint()
 		return
 	end

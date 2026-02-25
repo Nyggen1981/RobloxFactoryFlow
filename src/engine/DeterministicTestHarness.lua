@@ -77,7 +77,7 @@ function EventRecorder.start()
 			table.insert(EventRecorder._eventLog, semanticEntry(eventName, data))
 		end
 	end
-	for _, name in ipairs({ "itemProduced", "nodeStateChanged", "flowConnected", "recipeSet" }) do
+	for _, name in ipairs({ "itemProduced", "nodeStateChanged", "recipeSet" }) do
 		EventHub.subscribe(name, push(name))
 	end
 end

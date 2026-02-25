@@ -1,7 +1,7 @@
 --[[
 	DebugVisualLayer - Debug visuals ONLY. Subscribes to Flow events via EventBus.
 	Socket markers (blue/green spheres), connection lines/beams, billboard + colors.
-	All ONLY when Flow.Debug = true. No gameplay or simulation impact.
+	Controlled by _active flag (set via start/stop), independent of LogConfig/Flow.Debug.
 	Events: NodeRegistered, NodeStateChanged, ConnectionCreated, NodeUnregistered.
 ]]
 
@@ -51,6 +51,7 @@ DebugVisualLayer._eventBus = nil
 DebugVisualLayer._flow = nil
 DebugVisualLayer._heartbeatConnection = nil
 DebugVisualLayer._eventsSubscribed = false
+DebugVisualLayer._active = false
 
 -- Find the node instance owning this descendant.
 -- Prefers nearest ancestor with NodeType; falls back to Workspace-level root.
@@ -371,19 +372,16 @@ local function detach(instance)
 	end
 end
 
--- Subscribe to events. Call with eventBus, flow, and optionally socketConnector for seeding existing nodes.
--- Safe to call multiple times (events subscribe only once; heartbeat & seed refresh each call).
-function DebugVisualLayer.start(eventBus, flow, socketConnector)
+-- Init: subscribe to eventBus events and cache refs. Does NOT activate visuals.
+-- Call once at startup; then use start()/stop() to toggle the visual layer.
+function DebugVisualLayer.init(eventBus, flow, socketConnector)
 	if not eventBus or not flow then return end
 	DebugVisualLayer._eventBus = eventBus
 	DebugVisualLayer._flow = flow
-	-- Cache socketConnector for re-seed on restart
 	if socketConnector then
 		DebugVisualLayer._socketConnector = socketConnector
 	end
-	local sc = socketConnector or DebugVisualLayer._socketConnector
 
-	-- Subscribe event listeners only once (EventBus has no :off)
 	if not DebugVisualLayer._eventsSubscribed then
 		DebugVisualLayer._eventsSubscribed = true
 
@@ -391,20 +389,20 @@ function DebugVisualLayer.start(eventBus, flow, socketConnector)
 			local instance = data and data.instance
 			local node = data and data.node
 			if not instance or not node then return end
-			if DebugVisualLayer._flow and DebugVisualLayer._flow.Debug then
+			if DebugVisualLayer._active then
 				setup(instance, node)
 				addSocketMarkers(instance)
 			end
 		end)
 
 		eventBus:on("NodeStateChanged", function(data)
-			if DebugVisualLayer._flow and DebugVisualLayer._flow.Debug then
+			if DebugVisualLayer._active then
 				updateAll()
 			end
 		end)
 
 		eventBus:on("ConnectionCreated", function(data)
-			if not (DebugVisualLayer._flow and DebugVisualLayer._flow.Debug) then return end
+			if not DebugVisualLayer._active then return end
 			local fromAtt = data and data.fromAttachment
 			local toAtt = data and data.toAttachment
 			if fromAtt and toAtt then
@@ -419,41 +417,50 @@ function DebugVisualLayer.start(eventBus, flow, socketConnector)
 			end
 		end)
 	end
+end
 
-	-- (Re)start heartbeat
+-- Activate visuals: start heartbeat, seed existing nodes with billboards/markers/beams.
+function DebugVisualLayer.start(eventBus, flow, socketConnector)
+	if eventBus and flow then
+		DebugVisualLayer.init(eventBus, flow, socketConnector)
+	end
+	local sc = socketConnector or DebugVisualLayer._socketConnector
+
 	if DebugVisualLayer._heartbeatConnection then DebugVisualLayer._heartbeatConnection:Disconnect() end
+	DebugVisualLayer._active = true
 	DebugVisualLayer._heartbeatConnection = RunService.Heartbeat:Connect(function()
-		if DebugVisualLayer._flow and DebugVisualLayer._flow.Debug then
+		if DebugVisualLayer._active then
 			updateAll()
 		end
 	end)
 
-	-- Seed visuals for all already-registered nodes
 	if sc then
-		local pairs = sc.getRegisteredPairs and sc.getRegisteredPairs() or {}
-		local connections = sc.getConnectedPairs and sc.getConnectedPairs() or {}
-		-- Seeding debug visuals for existing nodes and connections
-		for _, pair in ipairs(pairs) do
+		local registeredPairs = sc.getRegisteredPairs and sc.getRegisteredPairs() or {}
+		local connectedPairs = sc.getConnectedPairs and sc.getConnectedPairs() or {}
+		print("[API IN]  debugVisuals | Action: start | Nodes: " .. #registeredPairs .. " | Connections: " .. #connectedPairs)
+		for _, pair in ipairs(registeredPairs) do
 			if pair.instance and pair.node then
 				setup(pair.instance, pair.node)
 				addSocketMarkers(pair.instance)
 			end
 		end
-		for _, conn in ipairs(connections) do
+		for _, conn in ipairs(connectedPairs) do
 			if conn.fromAttachment and conn.toAttachment then
 				addConnectionBeam(conn.fromAttachment, conn.toAttachment)
 			end
 		end
+	else
+		print("[API IN]  debugVisuals | Action: start | WARNING: no socketConnector")
 	end
 end
 
 function DebugVisualLayer.stop()
+	print("[API IN]  debugVisuals | Action: stop | Bindings: " .. #DebugVisualLayer._bindings)
+	DebugVisualLayer._active = false
 	if DebugVisualLayer._heartbeatConnection then
 		DebugVisualLayer._heartbeatConnection:Disconnect()
 		DebugVisualLayer._heartbeatConnection = nil
 	end
-	-- Keep _eventBus/_flow refs so dormant event callbacks don't error;
-	-- Flow.Debug = false prevents them from doing work.
 
 	-- Restore original part colors before removing bindings
 	for _, binding in ipairs(DebugVisualLayer._bindings) do

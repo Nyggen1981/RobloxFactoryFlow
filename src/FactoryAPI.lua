@@ -30,6 +30,25 @@ local MAX_OUTPUT_QUEUE_ENTRIES_PER_NODE = 500
 local function ok(data) return { success = true, reason = "ok", data = data } end
 local function err(reason) return { success = false, reason = reason or "unknown" } end
 
+local function apiIn(fnName, detail)
+	print("[API IN]  " .. fnName .. (detail and (" | " .. detail) or ""))
+end
+local function apiOut(fnName, result)
+	if result.success then
+		local extra = ""
+		if result.data then
+			if type(result.data) == "table" and result.data.nodeId then
+				extra = " | NodeId: " .. tostring(result.data.nodeId)
+			elseif type(result.data) == "table" and result.data.nodeIds then
+				extra = " | Count: " .. tostring(#result.data.nodeIds)
+			end
+		end
+		print("[API OUT] " .. fnName .. " | Success: true" .. extra)
+	else
+		print("[API OUT] " .. fnName .. " | Success: false | Reason: " .. tostring(result.reason))
+	end
+end
+
 -- Validate nodeId is a non-empty string. Node IDs come only from instance Name or InstanceId (e.g. Demo_X_Y_Z, Node_X_Y_Z); never GUIDs.
 local MAX_NODE_ID_LEN = 512
 local function validateNodeId(nodeId)
@@ -153,6 +172,10 @@ function FactoryAPI.placeNode(config)
 	if type(config) ~= "table" then return err("config must be table") end
 	local nodeType = config.type or config.nodeType
 	local position = config.position or config.cframe
+	local posStr = ""
+	if typeof(position) == "Vector3" then posStr = string.format("%.0f, %.0f, %.0f", position.X, position.Y, position.Z)
+	elseif typeof(position) == "CFrame" then local p = position.Position; posStr = string.format("%.0f, %.0f, %.0f", p.X, p.Y, p.Z) end
+	apiIn("placeNode", "Type: " .. tostring(nodeType) .. " | Pos: " .. posStr)
 	if not nodeType or type(nodeType) ~= "string" or #nodeType == 0 then return err("missing or empty 'type' (prefab name, e.g. 'Conveyor', 'UniversalMachine')") end
 	if #nodeType > MAX_STRING_LEN then return err("type too long (max " .. MAX_STRING_LEN .. " chars)") end
 	if not position then return err("missing 'position' or 'cframe' (Vector3 or CFrame required)") end
@@ -184,15 +207,18 @@ function FactoryAPI.placeNode(config)
 		end
 	end
 	invalidateSnapshotCache()
-	return ok({ nodeId = nodeId })
+	local r = ok({ nodeId = nodeId })
+	apiOut("placeNode", r)
+	return r
 end
 
 -- Bulk-place many nodes efficiently. Wraps beginBuild/endBuild so simulation pauses and
 -- connections are built once at the end. Each config follows the same format as placeNode.
 -- Returns { success, data = { nodeIds = {}, errors = {} } }.
 function FactoryAPI.bulkPlaceNodes(configs)
-	if type(configs) ~= "table" then return err("configs must be a table (array of placeNode configs)") end
-	if #configs == 0 then return ok({ nodeIds = {}, errors = {} }) end
+	apiIn("bulkPlaceNodes", "Count: " .. tostring(type(configs) == "table" and #configs or 0))
+	if type(configs) ~= "table" then local r = err("configs must be a table (array of placeNode configs)"); apiOut("bulkPlaceNodes", r); return r end
+	if #configs == 0 then local r = ok({ nodeIds = {}, errors = {} }); apiOut("bulkPlaceNodes", r); return r end
 	local FactoryEngine = require(script.Parent.FactoryEngine)
 	FactoryEngine.beginBuild()
 	local nodeIds = {}
@@ -209,7 +235,9 @@ function FactoryAPI.bulkPlaceNodes(configs)
 	FactoryEngine.endBuild()
 	invalidateSnapshotCache()
 	EventHub.emit("connectionsUpdated", { source = "bulkPlaceNodes", count = #nodeIds })
-	return ok({ nodeIds = nodeIds, errors = #errors > 0 and errors or nil })
+	local r = ok({ nodeIds = nodeIds, errors = #errors > 0 and errors or nil })
+	apiOut("bulkPlaceNodes", r)
+	return r
 end
 
 function FactoryAPI.getNode(nodeId)
@@ -382,27 +410,30 @@ end
 
 -- When player is nil (server-internal), ownership and rate limit are skipped.
 function FactoryAPI.disconnectNodes(player, connectionId)
-	if not connectionId or type(connectionId) ~= "string" or #connectionId == 0 or #connectionId > (MAX_NODE_ID_LEN * 2 + 4) then return err("invalid connectionId") end
-	if player and not checkRateLimit(player) then return err("RateLimited") end
+	apiIn("disconnectNodes", "ConnectionId: " .. tostring(connectionId))
+	if not connectionId or type(connectionId) ~= "string" or #connectionId == 0 or #connectionId > (MAX_NODE_ID_LEN * 2 + 4) then local r = err("invalid connectionId"); apiOut("disconnectNodes", r); return r end
+	if player and not checkRateLimit(player) then local r = err("RateLimited"); apiOut("disconnectNodes", r); return r end
 	local fromId, toId = connectionId:match("^(.+)%->(.+)$")
-	if not fromId or not toId then return err("connectionId must be fromNodeId->toNodeId") end
+	if not fromId or not toId then local r = err("connectionId must be fromNodeId->toNodeId"); apiOut("disconnectNodes", r); return r end
 	local fromNode, er = requireOwnership(player, fromId, "disconnectNodes")
-	if not fromNode then return er end
+	if not fromNode then apiOut("disconnectNodes", er); return er end
 	local toNode, er2 = requireOwnership(player, toId, "disconnectNodes")
-	if not toNode then return er2 end
+	if not toNode then apiOut("disconnectNodes", er2); return er2 end
 	local flow = FactoryAPI._flow
-	if not flow or not flow.disconnect then return err("flow not set") end
+	if not flow or not flow.disconnect then local r = err("flow not set"); apiOut("disconnectNodes", r); return r end
 	local result = flow.disconnect(fromNode, toNode)
-	if not result.success then return err(result.reason) end
+	if not result.success then local r = err(result.reason); apiOut("disconnectNodes", r); return r end
 	EventHub.emit("connectionRemoved", { fromNodeId = fromId, toNodeId = toId, connectionId = connectionId })
 	invalidateSnapshotCache()
-	return ok(nil)
+	local r = ok(nil)
+	apiOut("disconnectNodes", r)
+	return r
 end
 
 -- Supported event names for subscribe/on. External systems can listen for these.
 FactoryAPI.EVENTS = {
 	"nodePlaced", "nodeRemoved", "nodeCreated",
-	"connectionAdded", "connectionRemoved", "connectionsUpdated", "flowConnected",
+	"connectionAdded", "connectionRemoved", "connectionsUpdated",
 	"recipeSet", "nodeStateChanged", "inventoryChanged",
 	"itemProduced", "itemMoved", "nodeStarved", "nodeBlocked", "flowResumed",
 	"attributesChanged", "nodeMoved", "worldSnapshot", "routingDecision",
@@ -411,11 +442,9 @@ FactoryAPI.EVENTS = {
 -- EVENTS: subscribe(eventName, callback). Alias: on(). Returns true on success.
 function FactoryAPI.subscribe(eventName, callback)
 	if type(eventName) ~= "string" or #eventName == 0 then
-		warn("[FactoryAPI.subscribe] eventName must be a non-empty string")
 		return false
 	end
 	if type(callback) ~= "function" then
-		warn("[FactoryAPI.subscribe] callback must be a function")
 		return false
 	end
 	EventHub.subscribe(eventName, callback)
@@ -427,13 +456,15 @@ end
 
 -- Spawn node: FactoryAPI.spawnNode(player, config). Validates player and injects config.ownerId = player.UserId.
 function FactoryAPI.spawnNode(player, config)
-	if type(config) ~= "table" or not config.type then return err("invalid config or missing type") end
+	local pName = player and player.Name or "server"
+	apiIn("spawnNode", "Player: " .. pName .. " | Type: " .. tostring(config and config.type or "?"))
+	if type(config) ~= "table" or not config.type then local r = err("invalid config or missing type"); apiOut("spawnNode", r); return r end
 	if player then
-		if not player.UserId then return err("invalid player") end
+		if not player.UserId then local r = err("invalid player"); apiOut("spawnNode", r); return r end
 		config.ownerId = player.UserId
 	end
 	local position = config.position
-	if not position then return err("missing position") end
+	if not position then local r = err("missing position"); apiOut("spawnNode", r); return r end
 	local r = FactoryAPI.placeNode({
 		type = config.type,
 		position = position,
@@ -441,35 +472,39 @@ function FactoryAPI.spawnNode(player, config)
 		attributes = config.attributes,
 		ownerId = config.ownerId,
 	})
-	if not r.success then return r end
+	if not r.success then apiOut("spawnNode", r); return r end
 	local nodeId = r.data and r.data.nodeId
-	if not nodeId then return err("placeNode did not return nodeId") end
+	if not nodeId then local r2 = err("placeNode did not return nodeId"); apiOut("spawnNode", r2); return r2 end
 	if config.rotation and typeof(config.rotation) == "Vector3" then
-		local t = FactoryAPI.setTransform(player, nodeId, { position = position, rotation = config.rotation })
-		if not t.success then return ok({ nodeId = nodeId }) end
+		FactoryAPI.setTransform(player, nodeId, { position = position, rotation = config.rotation })
 	end
-	return ok({ nodeId = nodeId })
+	local result = ok({ nodeId = nodeId })
+	apiOut("spawnNode", result)
+	return result
 end
 
 -- CONNECTION CONTROL. When player is nil (server-internal), ownership and rate limit are skipped.
 -- SocketConnector does NOT call this; it calls Flow.connect directly. No pcall around flow.connect so errors surface.
 function FactoryAPI.connectNodes(player, outputNodeId, inputNodeId)
-	if not validateNodeId(outputNodeId) then return err("invalid outputNodeId (must be non-empty string)") end
-	if not validateNodeId(inputNodeId) then return err("invalid inputNodeId (must be non-empty string)") end
-	if outputNodeId == inputNodeId then return err("cannot connect node to itself") end
-	if player and not checkRateLimit(player) then return err("RateLimited") end
+	apiIn("connectNodes", tostring(outputNodeId) .. " -> " .. tostring(inputNodeId))
+	if not validateNodeId(outputNodeId) then local r = err("invalid outputNodeId"); apiOut("connectNodes", r); return r end
+	if not validateNodeId(inputNodeId) then local r = err("invalid inputNodeId"); apiOut("connectNodes", r); return r end
+	if outputNodeId == inputNodeId then local r = err("cannot connect node to itself"); apiOut("connectNodes", r); return r end
+	if player and not checkRateLimit(player) then local r = err("RateLimited"); apiOut("connectNodes", r); return r end
 	local outNode, er = requireOwnership(player, outputNodeId, "connectNodes")
-	if not outNode then return er end
+	if not outNode then apiOut("connectNodes", er); return er end
 	local inNode, er2 = requireOwnership(player, inputNodeId, "connectNodes")
-	if not inNode then return er2 end
+	if not inNode then apiOut("connectNodes", er2); return er2 end
 	local flow = FactoryAPI._flow
-	if not flow or not flow.connect then return err("flow not set") end
+	if not flow or not flow.connect then local r = err("flow not set"); apiOut("connectNodes", r); return r end
 	local result = flow.connect(outNode, inNode, nil)
-	if not result then return err("connect failed (flow.connect returned nil)") end
-	if not result.success then return err(result.reason or "connect failed") end
+	if not result then local r = err("connect failed"); apiOut("connectNodes", r); return r end
+	if not result.success then local r = err(result.reason or "connect failed"); apiOut("connectNodes", r); return r end
 	EventHub.emit("connectionAdded", { fromNodeId = outputNodeId, toNodeId = inputNodeId, connectionId = outputNodeId .. "->" .. inputNodeId })
 	invalidateSnapshotCache()
-	return ok(nil)
+	local r = ok(nil)
+	apiOut("connectNodes", r)
+	return r
 end
 
 -- removeNode(player, nodeId) = eier-sjekk + handler. removeNode(instance) = sikker fjerning ut fra Workspace-instans (ett argument).
@@ -477,16 +512,19 @@ function FactoryAPI.removeNode(playerOrInstance, nodeId)
 	if nodeId == nil then
 		return FactoryAPI.removeNodeByInstance(playerOrInstance)
 	end
-	if not validateNodeId(nodeId) then return err("invalid nodeId (must be non-empty string, max " .. MAX_NODE_ID_LEN .. " chars)") end
-	if playerOrInstance and not checkRateLimit(playerOrInstance) then return err("RateLimited") end
+	apiIn("removeNode", "NodeId: " .. tostring(nodeId))
+	if not validateNodeId(nodeId) then local r = err("invalid nodeId"); apiOut("removeNode", r); return r end
+	if playerOrInstance and not checkRateLimit(playerOrInstance) then local r = err("RateLimited"); apiOut("removeNode", r); return r end
 	local node, er = requireOwnership(playerOrInstance, nodeId, "removeNode")
-	if not node then return er end
+	if not node then apiOut("removeNode", er); return er end
 	local handler = FactoryAPI._removeNodeHandler
-	if not handler or type(handler) ~= "function" then return err("removeNode handler not set — call FactoryAPI.setRemoveNodeHandler() first") end
+	if not handler or type(handler) ~= "function" then local r = err("removeNode handler not set"); apiOut("removeNode", r); return r end
 	local e = pcallErr(function() handler(nodeId) end)
-	if e then return e end
+	if e then apiOut("removeNode", e); return e end
 	invalidateSnapshotCache()
-	return ok(nil)
+	local r = ok(nil)
+	apiOut("removeNode", r)
+	return r
 end
 
 -- Sikker fjerning av node ut fra Workspace-instans. Bruker SocketConnector for mapping, Flow for å fjerne logisk node, deretter Destroy.
@@ -544,21 +582,24 @@ end
 
 -- RECIPE CONTROL
 function FactoryAPI.setRecipe(player, nodeId, recipeId)
-	if not validateNodeId(nodeId) then return err("invalid nodeId (must be non-empty string)") end
-	if player and not checkRateLimit(player) then return err("RateLimited") end
+	apiIn("setRecipe", "NodeId: " .. tostring(nodeId) .. " | Recipe: " .. tostring(recipeId))
+	if not validateNodeId(nodeId) then local r = err("invalid nodeId"); apiOut("setRecipe", r); return r end
+	if player and not checkRateLimit(player) then local r = err("RateLimited"); apiOut("setRecipe", r); return r end
 	local node, er = requireOwnership(player, nodeId, "setRecipe")
-	if not node then return er end
-	if not node.setRecipe then return err("node '" .. tostring(nodeId) .. "' does not support setRecipe (flowType=" .. tostring(node.flowType) .. ")") end
+	if not node then apiOut("setRecipe", er); return er end
+	if not node.setRecipe then local r = err("node does not support setRecipe"); apiOut("setRecipe", r); return r end
 	local recipe = nil
 	if recipeId and recipeId ~= "" and recipeId ~= "NONE" then
-		if type(recipeId) ~= "string" or #recipeId > MAX_STRING_LEN then return err("invalid recipeId (must be non-empty string, max " .. MAX_STRING_LEN .. " chars)") end
+		if type(recipeId) ~= "string" or #recipeId > MAX_STRING_LEN then local r = err("invalid recipeId"); apiOut("setRecipe", r); return r end
 		recipe = RecipeDefinitions.getRecipe(tostring(recipeId))
-		if not recipe then return err("recipe '" .. tostring(recipeId) .. "' not found in RecipeDefinitions") end
+		if not recipe then local r = err("recipe '" .. tostring(recipeId) .. "' not found"); apiOut("setRecipe", r); return r end
 	end
 	local e = pcallErr(function() node:setRecipe(recipe) end)
-	if e then return e end
+	if e then apiOut("setRecipe", e); return e end
 	invalidateSnapshotCache()
-	return ok(nil)
+	local r = ok(nil)
+	apiOut("setRecipe", r)
+	return r
 end
 
 function FactoryAPI.clearRecipe(player, nodeId)
@@ -566,22 +607,25 @@ function FactoryAPI.clearRecipe(player, nodeId)
 end
 
 function FactoryAPI.injectItem(player, nodeId, itemId)
-	if not validateNodeId(nodeId) then return err("invalid nodeId") end
-	if not itemId or type(itemId) ~= "string" or #itemId == 0 or #itemId > MAX_STRING_LEN then return err("invalid itemId") end
-	if player and not checkRateLimit(player) then return err("RateLimited") end
+	apiIn("injectItem", "NodeId: " .. tostring(nodeId) .. " | Item: " .. tostring(itemId))
+	if not validateNodeId(nodeId) then local r = err("invalid nodeId"); apiOut("injectItem", r); return r end
+	if not itemId or type(itemId) ~= "string" or #itemId == 0 or #itemId > MAX_STRING_LEN then local r = err("invalid itemId"); apiOut("injectItem", r); return r end
+	if player and not checkRateLimit(player) then local r = err("RateLimited"); apiOut("injectItem", r); return r end
 	local node, er = requireOwnership(player, nodeId, "injectItem")
-	if not node then return er end
+	if not node then apiOut("injectItem", er); return er end
 	if node.addToInventory then
 		local e = pcallErr(function() node:addToInventory(itemId, 1) end)
-		if e then return e end
+		if e then apiOut("injectItem", e); return e end
 	elseif node.addItem and type(node.addItem) == "function" then
 		local e = pcallErr(function() node:addItem(itemId, 1) end)
-		if e then return e end
+		if e then apiOut("injectItem", e); return e end
 	else
-		return err("node does not support inject")
+		local r = err("node does not support inject"); apiOut("injectItem", r); return r
 	end
 	invalidateSnapshotCache()
-	return ok(nil)
+	local r = ok(nil)
+	apiOut("injectItem", r)
+	return r
 end
 
 -- CONTROL LAYER: safe developer control; engine owns simulation. No internal node/table exposure.
@@ -1171,7 +1215,9 @@ end
 -- Rebuilds the factory from a snapshot table. Clears existing factory first. Uses placeNode handler for physical models.
 -- Respekterer _G.LoadSnapshotAbortRequested for timeout-avbrytelse.
 function FactoryAPI.loadSnapshot(snapshotData)
-	if type(snapshotData) ~= "table" then return err("snapshotData must be a table") end
+	local nodeCount = type(snapshotData) == "table" and type(snapshotData.nodes) == "table" and #snapshotData.nodes or 0
+	apiIn("loadSnapshot", "Nodes: " .. tostring(nodeCount))
+	if type(snapshotData) ~= "table" then local r = err("snapshotData must be a table"); apiOut("loadSnapshot", r); return r end
 	if _G.LoadSnapshotAbortRequested then return err("aborted") end
 	local version = snapshotData.version
 	if version == nil then version = 1 end
@@ -1236,7 +1282,7 @@ function FactoryAPI.loadSnapshot(snapshotData)
 			newId = placeHandler(config)
 		end)
 		if not okCreate or not newId then
-			print("[FactoryAPI] Advarsel: Kunne ikke gjenopprette node " .. tostring(oldId) .. ", hopper over denne men fortsetter resten.")
+			-- (node restore failure: silent, handled by caller)
 			continue
 		end
 		idMap[oldId] = newId
@@ -1250,8 +1296,6 @@ function FactoryAPI.loadSnapshot(snapshotData)
 				local recipe = RecipeDefinitions.getRecipe(recipeIdToSet)
 				if recipe then
 					node:setRecipe(recipe)
-				else
-					print("[FactoryAPI] Advarsel: Recipe '" .. tostring(recipeIdToSet) .. "' finnes ikke (fjernet i Workspace), hopper over oppskrift for node " .. tostring(oldId) .. ", fortsetter resten.")
 				end
 			end
 		end)
@@ -1276,7 +1320,6 @@ function FactoryAPI.loadSnapshot(snapshotData)
 						local n = type(count) == "number" and count or 1
 						for _ = 1, n do
 							node:addToInventory(tostring(itemId), 1)
-							print("📦 Gjenoppretter vare: " .. tostring(itemId) .. " på node: " .. nodeIdStr)
 						end
 					end
 				elseif node.flowType == "TransportNode" and node._queue and type(node._queue) == "table" then
@@ -1286,7 +1329,6 @@ function FactoryAPI.loadSnapshot(snapshotData)
 						if node.setSimTime then node:setSimTime(simTime) end
 						for _ = 1, n do
 							table.insert(node._queue, { itemId = tostring(itemId), amount = 1, enterTime = simTime })
-							print("📦 Gjenoppretter vare: " .. tostring(itemId) .. " på node: " .. nodeIdStr)
 						end
 					end
 				end
@@ -1294,11 +1336,9 @@ function FactoryAPI.loadSnapshot(snapshotData)
 		end)
 		pcall(function()
 			if entry.slots and type(entry.slots) == "table" and node._slots then
-				local nodeIdStr = tostring(node.id or newId or entry.nodeId or "?")
 				for _, stack in ipairs(entry.slots) do
 					if stack and stack.itemId and (stack.amount or 0) > 0 then
 						node:addToInventory(tostring(stack.itemId), stack.amount or 1)
-						print("📦 Gjenoppretter vare: " .. tostring(stack.itemId) .. " på node: " .. nodeIdStr)
 					end
 				end
 			end
@@ -1308,8 +1348,6 @@ function FactoryAPI.loadSnapshot(snapshotData)
 				local simTime = (flow._simTime or 0)
 				if node.setSimTime then node:setSimTime(simTime) end
 				local travelTime = (type(node._travelTime) == "number" and node._travelTime > 0) and node._travelTime or 1
-				local restored = 0
-				local nodeIdStr = tostring(node.id or newId or entry.nodeId or "?")
 				for _, q in ipairs(entry.queue) do
 					local progress = type(q.progress) == "number" and q.progress or nil
 					local enterTime = progress ~= nil and (simTime - (progress * travelTime)) or (type(q.enterTime) == "number" and q.enterTime or simTime)
@@ -1318,12 +1356,6 @@ function FactoryAPI.loadSnapshot(snapshotData)
 						amount = q.amount or 1,
 						enterTime = enterTime,
 					})
-					restored = restored + 1
-					print("📦 Gjenoppretter vare: " .. tostring(q.itemId or "") .. " på node: " .. nodeIdStr)
-				end
-				print("Gjenopprettet [", restored, "] varer i node [", node.id or newId or entry.nodeId, "]")
-				if restored == 0 and entry.queue and #entry.queue > 0 then
-					warn("[loadSnapshot] Kø hadde ", #entry.queue, " oppføringer men 0 ble gjenopprettet – sjekk JSON-dekoding av kø.")
 				end
 			end
 		end)
@@ -1397,8 +1429,9 @@ function FactoryAPI.loadSnapshot(snapshotData)
 		connector.scanAndConnect()
 	end
 	invalidateSnapshotCache()
-	print("✅ loadSnapshot ferdig; flow.update(0.1) kjørt for visuell sync.")
-	return ok({ idMap = idMap })
+	local r = ok({ idMap = idMap })
+	apiOut("loadSnapshot", r)
+	return r
 end
 
 -- Påfør kun recipeId, state, queue, inventory og slots på noder som allerede finnes (samme nodeId). Lager ikke nye noder, tømmer ikke fabrikk. Bruk etter restorePlacements().
@@ -1426,8 +1459,6 @@ function FactoryAPI.applyStatusOnly(snapshotData)
 				local recipe = RecipeDefinitions.getRecipe(recipeIdToSet)
 				if recipe then
 					node:setRecipe(recipe)
-				else
-					print("[FactoryAPI] Advarsel: Recipe '" .. tostring(recipeIdToSet) .. "' finnes ikke (fjernet i Workspace), hopper over oppskrift for node " .. tostring(nodeId) .. ", fortsetter resten.")
 				end
 			end
 		end)
@@ -1443,13 +1474,11 @@ function FactoryAPI.applyStatusOnly(snapshotData)
 		end)
 		pcall(function()
 			if entry.inventory and type(entry.inventory) == "table" then
-				local nodeIdStr = tostring(nodeId or "?")
 				if node.addToInventory then
 					for itemId, count in pairs(entry.inventory) do
 						local n = type(count) == "number" and count or 1
 						for _ = 1, n do
 							node:addToInventory(tostring(itemId), 1)
-							print("📦 Gjenoppretter vare: " .. tostring(itemId) .. " på node: " .. nodeIdStr)
 						end
 					end
 				elseif node.flowType == "TransportNode" and node._queue and type(node._queue) == "table" then
@@ -1459,7 +1488,6 @@ function FactoryAPI.applyStatusOnly(snapshotData)
 						local n = type(count) == "number" and count or 1
 						for _ = 1, n do
 							table.insert(node._queue, { itemId = tostring(itemId), amount = 1, enterTime = simTime })
-							print("📦 Gjenoppretter vare: " .. tostring(itemId) .. " på node: " .. nodeIdStr)
 						end
 					end
 				end
@@ -1467,11 +1495,9 @@ function FactoryAPI.applyStatusOnly(snapshotData)
 		end)
 		pcall(function()
 			if entry.slots and type(entry.slots) == "table" and node._slots then
-				local nodeIdStr = tostring(nodeId or "?")
 				for _, stack in ipairs(entry.slots) do
 					if stack and stack.itemId and (stack.amount or 0) > 0 then
 						node:addToInventory(tostring(stack.itemId), stack.amount or 1)
-						print("📦 Gjenoppretter vare: " .. tostring(stack.itemId) .. " på node: " .. nodeIdStr)
 					end
 				end
 			end
@@ -1481,7 +1507,6 @@ function FactoryAPI.applyStatusOnly(snapshotData)
 				local simTime = (flow._simTime or 0)
 				if node.setSimTime then node:setSimTime(simTime) end
 				local travelTime = (type(node._travelTime) == "number" and node._travelTime > 0) and node._travelTime or 1
-				local nodeIdStr = tostring(nodeId or "?")
 				for _, q in ipairs(entry.queue) do
 					local progress = type(q.progress) == "number" and q.progress or nil
 					local enterTime = progress ~= nil and (simTime - (progress * travelTime)) or (type(q.enterTime) == "number" and q.enterTime or simTime)
@@ -1490,7 +1515,6 @@ function FactoryAPI.applyStatusOnly(snapshotData)
 						amount = q.amount or 1,
 						enterTime = enterTime,
 					})
-					print("📦 Gjenoppretter vare: " .. tostring(q.itemId or "") .. " på node: " .. nodeIdStr)
 				end
 			end
 		end)

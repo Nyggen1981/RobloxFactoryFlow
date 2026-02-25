@@ -32,7 +32,7 @@ Every FactoryAPI call returns **{ success = boolean, reason = string, data = opt
 - **Attributes:** `setAttribute(player, nodeId, key, value)`, `getAttributes(nodeId)` (validated against NodeDefinitions).
 - **State / inventory:** `getNodeState(nodeId)`, `getInventory(nodeId)`.
 - **Snapshot:** `getWorldSnapshot()` — nodes, connections, attributes, recipes, inventory, state; no workspace dependency for structure.
-- **Events:** `FactoryAPI.subscribe(eventName, callback)` (alias: `on()`). Returns `true` on success. Supported events listed in `FactoryAPI.EVENTS`: nodePlaced, nodeRemoved, nodeCreated, connectionAdded, connectionRemoved, connectionsUpdated, flowConnected, recipeSet, nodeStateChanged, inventoryChanged, itemProduced, itemMoved, nodeStarved, nodeBlocked, flowResumed, attributesChanged, nodeMoved, worldSnapshot, routingDecision.
+- **Events:** `FactoryAPI.subscribe(eventName, callback)` (alias: `on()`). Returns `true` on success. Supported events listed in `FactoryAPI.EVENTS`: nodePlaced, nodeRemoved, nodeCreated, connectionAdded, connectionRemoved, connectionsUpdated, recipeSet, nodeStateChanged, inventoryChanged, itemProduced, itemMoved, nodeStarved, nodeBlocked, flowResumed, attributesChanged, nodeMoved, worldSnapshot, routingDecision.
 - **Validation:** All API calls return `{ success = false, reason = "descriptive message" }` on invalid input (missing fields, NaN positions, unknown recipes, etc.).
 
 ### 1.5 placeNode flow (handler contract)

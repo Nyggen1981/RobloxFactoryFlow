@@ -19,7 +19,7 @@ local function getUniqueOutputs(self)
 			table.insert(uniqueOutputs, output)
 			seen[id] = true
 		else
-			print("[MultiSocketSameDownstream] node=" .. tostring(self.id) .. " downstream=" .. tostring(id))
+			if LogConfig.shouldLogFlow() then print("[MultiSocketSameDownstream] node=" .. tostring(self.id) .. " downstream=" .. tostring(id)) end
 		end
 	end
 	return uniqueOutputs
@@ -115,7 +115,7 @@ end
 function TransportNode:onUpdate(dt: number)
 	if #(self._inputs or {}) == 0 and #(self._outputs or {}) > 0 and not self._warnedNoInput then
 		self._warnedNoInput = true
-		warn("[Flow] Transport has no upstream (Inv stays empty). Check OutputSocket near this Transport's InputSocket (within 1.5 studs).")
+		if LogConfig.shouldLogFlow() then warn("[Flow] Transport has no upstream.") end
 	end
 	-- Conveyors are active pullers: always pull from upstream when we have input capacity.
 	-- (No "no outputs then return" here – so items can flow onto the last segment and be visible.)
@@ -129,7 +129,7 @@ function TransportNode:onUpdate(dt: number)
 		local id = input and input.id or nil
 		if not id then continue end
 		if seen[id] then
-			print("[MultiSocketSameUpstream] node=" .. tostring(self.id) .. " upstream=" .. tostring(id))
+			if LogConfig.shouldLogFlow() then print("[MultiSocketSameUpstream] node=" .. tostring(self.id) .. " upstream=" .. tostring(id)) end
 		else
 			seen[id] = true
 			table.insert(uniqueInputs, input)

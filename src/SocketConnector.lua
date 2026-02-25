@@ -923,8 +923,8 @@ function SocketConnector.scanAndConnect()
 			print("[RebuildSummary] nodes=" .. tostring(totalModules) .. " connections=" .. tostring(totalConnections) .. " max_inputs=" .. tostring(maxInputs) .. " cycles_rejected=" .. tostring(rejectedCycleCount) .. " multi_input_rejected=" .. tostring(rejectedMultiInputCount))
 		end
 	end
-	-- [GapDiag] Engangs-diagnostikk: for hver merger med ubrukte input-sokler, vis nærmeste ubrukte output-socket og avstand.
-	if not SocketConnector._gapDiagDone then
+	-- [GapDiag] Engangs-diagnostikk (trace only).
+	if not SocketConnector._gapDiagDone and LogConfig.shouldLogRebuildVerbose() then
 		SocketConnector._gapDiagDone = true
 		local usedOutputs = {}
 		for outAtt, _ in pairs(SocketConnector._connectedPairs) do usedOutputs[outAtt] = true end

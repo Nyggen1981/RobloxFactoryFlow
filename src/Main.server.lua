@@ -89,14 +89,14 @@ for _, recipe in ipairs(RecipeDatabaseService.getAllRecipes()) do
 	end
 end
 
-Flow.Debug = true
+Flow.Debug = false
 
 local eventBus = EventBus.new()
 
 Flow.setEventBus(eventBus)
 SocketConnector.setFlow(Flow)
 SocketConnector.setEventBus(eventBus)
-DebugVisualLayer.start(eventBus, Flow, SocketConnector)
+DebugVisualLayer.init(eventBus, Flow, SocketConnector)
 
 -- FactoryAPI: safe developer interface (non-destructive wrapper)
 FactoryAPI.setFlow(Flow)
@@ -111,34 +111,37 @@ task.spawn(function()
 		end)
 	end
 end)
--- placeNode/removeNode handlers set after spawnPlacement is defined (see below)
+-- placeNode/removeNode handlers are set after spawnPlacement is defined (see below)
 -- Forward engine events to EventHub (passive; after logic completes)
 eventBus:on("ItemTransferred", function(data)
+	local fromNode = data.fromNode
+	local toNode = data.toNode
+	local fromInv = (fromNode and fromNode.getAvailableCount and fromNode:getAvailableCount()) or 0
+	local toInv = (toNode and toNode.getAvailableCount and toNode:getAvailableCount()) or 0
+	local fromState = (fromNode and fromNode.getState and fromNode:getState()) or "idle"
+	local toState = (toNode and toNode.getState and toNode:getState()) or "idle"
 	local payload = {
-		fromNodeId = data.fromNode and data.fromNode.id,
-		fromNodeType = data.fromNode and data.fromNode.flowType,
-		toNodeId = data.toNode and data.toNode.id,
-		toNodeType = data.toNode and data.toNode.flowType,
 		itemId = data.itemId,
+		fromNodeId = fromNode and fromNode.id,
+		fromNodeType = fromNode and fromNode.flowType,
+		fromInventoryCount = fromInv,
+		fromState = fromState,
+		toNodeId = toNode and toNode.id,
+		toNodeType = toNode and toNode.flowType,
+		toInventoryCount = toInv,
+		toState = toState,
 		time = data.time,
 		traceId = data.traceId,
 	}
 	EventHub.emit("itemMoved", payload)
 end)
-eventBus:on("ConnectionCreated", function(data)
-	local payload = {
-		fromNodeId = data.fromNode and data.fromNode.id,
-		fromNodeType = data.fromNode and data.fromNode.flowType,
-		toNodeId = data.toNode and data.toNode.id,
-		toNodeType = data.toNode and data.toNode.flowType,
-	}
-	EventHub.emit("flowConnected", payload)
-	EventHub.emit("connectionAdded", payload)
+eventBus:on("ConnectionCreated", function()
 	FactoryAPI.invalidateSnapshotCache()
 end)
 eventBus:on("connectionsUpdated", function()
-	-- Event ordering: connectionsUpdated after all nodePlaced for this build; simulation can run.
-	EventHub.emit("connectionsUpdated", {})
+	local connCount = 0
+	for _ in pairs(SocketConnector._connectedPairs or {}) do connCount = connCount + 1 end
+	EventHub.emit("connectionsUpdated", { source = "scanAndConnect", count = connCount })
 end)
 -- nodeCreated: once per node when fully registered; world visualization data only (no per-frame updates)
 eventBus:on("NodeRegistered", function(data)
@@ -268,13 +271,22 @@ if not toggleDebugRE or not toggleDebugRE:IsA("RemoteEvent") then
 end
 toggleDebugRE.OnServerEvent:Connect(function(player, enabled)
 	local on = (enabled == true)
+	print("[API IN]  debugVisuals | Toggle: " .. tostring(on) .. " | Player: " .. tostring(player.Name))
 	Flow.Debug = on
 	if on then
 		DebugVisualLayer.start(eventBus, Flow, SocketConnector)
 	else
 		DebugVisualLayer.stop()
 	end
-	print("[Main] Debug visuals toggled", on and "ON" or "OFF", "by", player.Name)
+	print("[API OUT] debugVisuals | Active: " .. tostring(DebugVisualLayer._active))
+end)
+
+-- RemoteEvent: Verbose event filter toggle (F5)
+local verboseToggleRE = Instance.new("RemoteEvent")
+verboseToggleRE.Name = "ToggleVerboseEvents"
+verboseToggleRE.Parent = ReplicatedStorage
+verboseToggleRE.OnServerEvent:Connect(function(player, active)
+	EventHub.setVerbose(active == true)
 end)
 
 -- RemoteEvent for BuildSnapPreview: client fires RequestPlaceNode(socketAttachment)
@@ -286,15 +298,19 @@ if not requestPlaceNode or not requestPlaceNode:IsA("RemoteEvent") then
 end
 requestPlaceNode.OnServerEvent:Connect(function(player, prefabName, targetOutSocket)
 	if not targetOutSocket or not targetOutSocket:IsA("Attachment") then return end
-	if prefabName and type(prefabName) == "string" then
-		local pos = targetOutSocket.WorldPosition
-		local instanceId = positionBasedNodeId(pos, Flow)
-		if not instanceId then instanceId = "Node_" .. math.floor(pos.X) .. "_" .. math.floor(pos.Y) .. "_" .. math.floor(pos.Z) end
-		spawnPlacementAlignedToSocket(prefabName, instanceId, targetOutSocket)
+	if not prefabName or type(prefabName) ~= "string" then return end
+	local cf = computeAlignedCFrame(prefabName, targetOutSocket)
+	if not cf then
+		-- (CFrame computation failure logged via API trace)
+		return
+	end
+	local r = FactoryAPI.spawnNode(player, { type = prefabName, position = cf })
+	if not r.success then
+		-- (failure logged via API trace)
 	end
 end)
 
--- Runtime recipe selection: must be defined before spawnPlacement (used there).
+-- Runtime recipe selection: ProximityPrompt on machines opens recipe GUI.
 local lastMachineForPlayer = {}
 local openMachineRecipeGUI = ReplicatedStorage:FindFirstChild("OpenMachineRecipeGUI")
 if not openMachineRecipeGUI or not openMachineRecipeGUI:IsA("RemoteEvent") then
@@ -361,54 +377,35 @@ local function spawnPlacement(prefabName, instanceId, cframe)
 	return newInstance
 end
 
--- Shared placement pipeline: same path as player build (spawn + persistence). Grid snap/rotation come from caller (client sends CFrame; API uses snapped position).
 local GRID_SIZE = 1
 local function snapToGrid(v)
 	return math.floor(v / GRID_SIZE + 0.5) * GRID_SIZE
 end
 
-local function runPlacementPipeline(prefabName, instanceId, cframe)
-	local newInstance = spawnPlacement(prefabName, instanceId, cframe)
-	if not newInstance then return nil end
-	PlacementPersistenceService:AddPlacement(instanceId, prefabName, cframe)
-	return newInstance
-end
-
--- Spawn prefab aligned to target output socket (no model forward/yaw; uses attachment WorldCFrame and inSocket.CFrame).
-local function spawnPlacementAlignedToSocket(prefabName, instanceId, targetOutSocket)
+-- Compute aligned CFrame for a prefab that should snap to a target output socket.
+-- Clones a temporary instance to find its InputSocket offset, then computes the CFrame.
+local function computeAlignedCFrame(prefabName, targetOutSocket)
 	if not targetOutSocket or not targetOutSocket:IsA("Attachment") then return nil end
 	local prefabs = ReplicatedStorage:FindFirstChild("Prefabs")
 	if not prefabs then return nil end
 	local template = findPrefabTemplate(prefabs, prefabName)
 	if not template then return nil end
-	local newInstance = template:Clone()
-	newInstance.Name = prefabName
-	if newInstance:GetAttribute("NodeType") == nil then newInstance:SetAttribute("NodeType", "Machine") end
-	if newInstance:GetAttribute("MaxInputs") == nil then newInstance:SetAttribute("MaxInputs", 4) end
-	if newInstance:GetAttribute("MaxOutputs") == nil then newInstance:SetAttribute("MaxOutputs", 4) end
-	newInstance:SetAttribute("InstanceId", instanceId)
-	newInstance:SetAttribute("IsDemoNode", false)
-	AnchorModel(newInstance)
-	newInstance.Parent = Workspace
-	local inSocket = SocketConnector.findFirstInputSocket(newInstance)
+	local tempInstance = template:Clone()
+	tempInstance.Parent = Workspace
+	local inSocket = SocketConnector.findFirstInputSocket(tempInstance)
+	local cf
 	if inSocket then
 		SocketConnector.alignModelToSocket(inSocket, targetOutSocket)
+		cf = tempInstance:IsA("Model") and tempInstance:GetPivot() or tempInstance.CFrame
 	else
-		newInstance:PivotTo(CFrame.new(targetOutSocket.WorldPosition))
+		cf = CFrame.new(targetOutSocket.WorldPosition)
 	end
-	local node = NodeFactory.register(newInstance)
-	if node then
-		if not SocketConnector.isBuilding then
-			SocketConnector.connectSingle(newInstance)
-		end
-		if newInstance:GetAttribute("NodeType") == "Machine" then ensureMachineProximityPrompt(newInstance) end
-	end
-	local cf = newInstance:IsA("Model") and newInstance:GetPivot() or newInstance.CFrame
-	if cf then PlacementPersistenceService:AddPlacement(instanceId, prefabName, cf) end
-	return newInstance
+	tempInstance:Destroy()
+	return cf
 end
 
--- FactoryAPI placeNode: handler receives config (type, position, orientation?, ownerId?). ALLE nye maskiner i runtime får Node_X_Y_Z som ID (aldri GenerateGUID).
+-- FactoryAPI placeNode handler: the single spawn path for all placement.
+-- Handles prefab lookup, PivotTo, engine registration, connections, persistence.
 FactoryAPI.setPlaceNodeHandler(function(config)
 	if not config or not config.type then return nil end
 	local prefabName = config.type
@@ -424,8 +421,9 @@ FactoryAPI.setPlaceNodeHandler(function(config)
 	end
 	local instanceId = positionBasedNodeId(cf, Flow)
 	if not instanceId then instanceId = "Node_" .. math.floor(cf.Position.X) .. "_" .. math.floor(cf.Position.Y) .. "_" .. math.floor(cf.Position.Z) end
-	local newInstance = runPlacementPipeline(prefabName, instanceId, cf)
+	local newInstance = spawnPlacement(prefabName, instanceId, cf)
 	if not newInstance then return nil end
+	PlacementPersistenceService:AddPlacement(instanceId, prefabName, cf)
 	local node = SocketConnector.getNodeForInstance(newInstance)
 	if node then
 		if config.ownerId ~= nil then
@@ -439,6 +437,7 @@ FactoryAPI.setPlaceNodeHandler(function(config)
 		if publicNode then
 			EventHub.emit("nodePlaced", { node = publicNode })
 		end
+		-- (replaced by [API OUT] logging in FactoryAPI)
 		return node.id
 	end
 	return nil
@@ -467,7 +466,7 @@ if not placeMachineAt or not placeMachineAt:IsA("RemoteEvent") then
 	placeMachineAt.Parent = ReplicatedStorage
 end
 
--- Runtime-plassering: ALLE nye maskiner får Node_X_Y_Z som ID (aldri GenerateGUID).
+-- Runtime-plassering via FactoryAPI. Alle nye maskiner får Node_X_Y_Z som ID.
 placeMachineAt.OnServerEvent:Connect(function(player, prefabNameOrCFrame, pivotCFrame)
 	local prefabName
 	local pivot
@@ -479,14 +478,9 @@ placeMachineAt.OnServerEvent:Connect(function(player, prefabNameOrCFrame, pivotC
 		pivot = pivotCFrame
 	end
 	if not pivot or typeof(pivot) ~= "CFrame" then return end
-	local instanceId = positionBasedNodeId(pivot, Flow)
-	if not instanceId then instanceId = "Node_" .. math.floor(pivot.Position.X) .. "_" .. math.floor(pivot.Position.Y) .. "_" .. math.floor(pivot.Position.Z) end
-	local newInstance = runPlacementPipeline(prefabName, instanceId, pivot)
-	if newInstance and player and player.UserId then
-		local node = SocketConnector.getNodeForInstance(newInstance)
-		if node then
-			node.ownerId = player.UserId
-		end
+	local r = FactoryAPI.spawnNode(player, { type = prefabName, position = pivot })
+	if not r.success then
+		-- (failure logged via API trace)
 	end
 end)
 
@@ -518,19 +512,10 @@ local function restorePlacements()
 	local nodeCount = 0
 	for id, _ in pairs(Flow.getNodes()) do
 		nodeCount = nodeCount + 1
-		if type(id) == "string" and #id >= 32 and id:find("-") then
-			warn("[Main] INVALID: Node has GUID-like id: " .. id:sub(1, 20) .. "... (ID must come from Name/InstanceId only)")
-		end
+		-- GUID validation (silent in production)
 	end
-	if restored > 0 or nodeCount > 0 then
-		print("[Main] Factory ready: " .. tostring(restored) .. " restored, " .. tostring(nodeCount) .. " nodes")
-		for id, node in pairs(Flow.getNodes()) do
-			local inv = (node.getAvailableCount and node:getAvailableCount()) or 0
-			local inputs = #(node._inputs or {})
-			local outputs = #(node._outputs or {})
-			LogConfig.logFlow("[RestoreState] node=" .. tostring(id) .. " inventory=" .. tostring(inv) .. " inputs=" .. tostring(inputs) .. " outputs=" .. tostring(outputs))
-		end
-	end
+	-- Startup summary (silent in production; enable for debugging)
+
 end
 
 -- a) ALLTID bygg fabrikk først: restorePlacements() med faste ID-er. b) Deretter sjekk lagring (HardcodedSave, LastSession). c) Hvis lagring: loadSnapshot. Hvis ingen lagring: fabrikken står i fysisk grunnform uten automatiske oppskrifter.
@@ -555,7 +540,7 @@ task.defer(function()
 			return true
 		end
 		if r and not r.success then
-			warn("[Main] loadSnapshot fra ", sourceName, " feilet: ", r.reason)
+			-- (loadSnapshot failure logged via API trace)
 		end
 		return false
 	end
@@ -615,31 +600,22 @@ setMachineRecipeRE.OnServerEvent:Connect(function(player, recipeId)
 	if not machine or not machine.Parent then return end
 	local node = SocketConnector.getNodeForInstance(machine)
 	if not node then return end
-	if node.ownerId ~= nil and player.UserId ~= node.ownerId then
-		warn("[SECURITY] setRecipe", player.UserId, node.id)
-		return
-	end
 	recipeId = type(recipeId) == "string" and recipeId or nil
 	if not recipeId or recipeId == "" then return end
-
-	-- "NONE" = clear recipe (machine becomes idle, accepts nothing)
-	if recipeId == "NONE" then
-		machine:SetAttribute("CurrentRecipe", "")
-		if node.setRecipe then
-			node:setRecipe(nil)
+	-- Compatibility check: only allow recipes compatible with this machine
+	if recipeId ~= "NONE" then
+		local compatible = RecipeDatabaseService.GetCompatibleRecipes(machine)
+		local found = false
+		for _, r in ipairs(compatible) do
+			if r.id == recipeId then found = true break end
 		end
-		return
+		if not found then return end
 	end
-
-	local compatible = RecipeDatabaseService.GetCompatibleRecipes(machine)
-	local recipe = nil
-	for _, r in ipairs(compatible) do
-		if r.id == recipeId then recipe = r break end
-	end
-	if not recipe then return end
-	machine:SetAttribute("CurrentRecipe", recipeId)
-	if node.setRecipe then
-		node:setRecipe(recipe)
+	local r = FactoryAPI.setRecipe(player, node.id, recipeId)
+	if r.success then
+		machine:SetAttribute("CurrentRecipe", recipeId == "NONE" and "" or recipeId)
+	else
+		-- (failure logged via API trace)
 	end
 end)
 
@@ -672,15 +648,14 @@ removePlacedRE.OnServerEvent:Connect(function(player, instanceId)
 	if not target or not target.Parent then return end
 	local node = SocketConnector.getNodeForInstance(target)
 	if node then
-		if node.ownerId ~= nil and player.UserId ~= node.ownerId then
-			warn("[SECURITY] removePlacedInstance", player.UserId, node.id)
-			return
+		local r = FactoryAPI.removeNode(player, node.id)
+		if not r.success then
+			-- (failure logged via API trace)
 		end
-		Flow.unregisterNode(node)
-		SocketConnector.unregisterNodeInstance(target)
+	else
+		PlacementPersistenceService:RemovePlacement(instanceId)
+		target:Destroy()
 	end
-	PlacementPersistenceService:RemovePlacement(instanceId)
-	target:Destroy()
 end)
 
 -- Add ProximityPrompts to existing machines (after bootstrap)
@@ -720,45 +695,17 @@ RunService.Heartbeat:Connect(function()
 	SocketConnector.update(dt)
 	Flow.update(dt)
 	-- Condensed runtime summary every 2 seconds (flow-level logging).
-	_runtimeSummaryAccum = _runtimeSummaryAccum + dt
-	if _runtimeSummaryAccum >= 2 then
-		_runtimeSummaryAccum = 0
-		local nodes = Flow.getNodes()
-		local activeCount = 0
-		local itemsTotal = 0
-		for id, node in pairs(nodes) do
-			activeCount = activeCount + 1
-			if node and node.getAvailableCount and type(node.getAvailableCount) == "function" then
-				itemsTotal = itemsTotal + (node:getAvailableCount() or 0)
-			end
-		end
-		local blockedCount = 0
-		for _ in pairs(_blockedNodeIds) do blockedCount = blockedCount + 1 end
-		LogConfig.logFlow("[RuntimeSummary] active_nodes = " .. tostring(activeCount) .. " blocked_nodes = " .. tostring(blockedCount) .. " fallback_routing_count = " .. tostring(_fallbackRoutingCountSinceSummary) .. " items_in_system = " .. tostring(itemsTotal))
-		_fallbackRoutingCountSinceSummary = 0
-	end
-	-- Inventory consistency check every 1 second (observational only).
-	_inventoryCheckAccum = _inventoryCheckAccum + dt
-	if _inventoryCheckAccum >= 1 then
-		_inventoryCheckAccum = 0
-		for id, node in pairs(Flow.getNodes()) do
-			local inv = (node.getAvailableCount and node:getAvailableCount()) or 0
-			local outputs = #(node._outputs or {})
-			local anomaly = (inv < 0)
-				or (node._capacity and type(node._capacity) == "number" and inv > node._capacity)
-				or (inv > 0 and outputs == 0)
-			if anomaly then
-				LogConfig.logFlow("[InventoryAnomaly] node=" .. tostring(id) .. " inventory=" .. tostring(inv) .. " outputs=" .. tostring(outputs))
-			end
-		end
-	end
+	-- RuntimeSummary and InventoryAnomaly disabled (API trace only)
+
 	eventBus:emit("NodeStateChanged", { nodes = Flow.getNodes() })
-	-- API layer: emit nodeStateChanged only when a node's public state actually changed
+
+	local snapshotContext = {
+		getPosition = function(n) return SocketConnector.getPositionForNode(n) end,
+		getRotationYaw = function(n) return SocketConnector.getRotationYawForNode(n) end,
+	}
+
+	-- nodeStateChanged: full public snapshot per changed node
 	do
-		local snapshotContext = {
-			getPosition = function(n) return SocketConnector.getPositionForNode(n) end,
-			getRotationYaw = function(n) return SocketConnector.getRotationYawForNode(n) end,
-		}
 		local changedNodes = {}
 		for id, node in pairs(Flow.getNodes()) do
 			local p = NodeAdapter.toPublic(node, snapshotContext)
@@ -770,7 +717,7 @@ RunService.Heartbeat:Connect(function()
 				or (prev.inputCount ~= p.inputCount)
 				or (prev.outputCount ~= p.outputCount)
 			if not _hasInitializedNodeStateCache then
-				-- First tick: populate cache only; do not add to changedNodes
+				-- First tick: populate cache only
 			elseif stateChanged then
 				changedNodes[id] = p
 			end
@@ -787,13 +734,15 @@ RunService.Heartbeat:Connect(function()
 			EventHub.emit("nodeStateChanged", { nodes = changedNodes })
 		end
 	end
-	-- inventoryChanged: only when count actually changes (existing diff logic)
+
+	-- inventoryChanged: full public node snapshot when inventory count changes
 	do
 		for id, node in pairs(Flow.getNodes()) do
 			local cur = (node.getAvailableCount and node:getAvailableCount()) or 0
 			local prev = _lastInventoryByNode[id]
 			if prev ~= nil and cur ~= prev then
-				EventHub.emit("inventoryChanged", { nodeId = id, nodeType = node.flowType, inventoryCount = cur })
+				local p = NodeAdapter.toPublic(node, snapshotContext)
+				EventHub.emit("inventoryChanged", p or { nodeId = id, inventoryCount = cur })
 			end
 			_lastInventoryByNode[id] = cur
 		end

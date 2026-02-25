@@ -7,6 +7,7 @@
 local HttpService = game:GetService("HttpService")
 local Node = require(script.Parent.Node)
 local EventHub = require(script.Parent.EventHub)
+local LogConfig = require(script.Parent.LogConfig)
 
 local ProcessorNode = setmetatable({}, { __index = Node })
 ProcessorNode.__index = ProcessorNode
@@ -438,7 +439,7 @@ function ProcessorNode:onUpdate(dt: number)
 		EventHub.emit("nodeBlocked", { nodeId = self.id, nodeType = self.flowType, reason = "outputFull" })
 		if #(self._outputs or {}) == 0 and not self._warnedNoOutput then
 			self._warnedNoOutput = true
-			warn(string.format("[Flow] Processor %s has items but no outputs (blocked). Connect Transport/Routing within 1.5 studs.", self.id or "?"))
+			if LogConfig.shouldLogFlow() then warn(string.format("[Flow] Processor %s has items but no outputs.", self.id or "?")) end
 		end
 	end
 	if (self._prevStarved or self._prevBlocked) and not starvedNow and not blockedNow then
