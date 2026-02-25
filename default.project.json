@@ -1,0 +1,1 @@
+{"name":"FactoryFlowApp","tree":{"$className":"DataModel","ReplicatedStorage":{"FactoryDatabase":{"$path":"FactoryDatabase"},"FactoryBuild":{"$path":"FactoryBuild"}},"ServerScriptService":{"$path":"src"},"StarterGui":{"FactoryEditorGui":{"$path":"FactoryEditorGui"}},"StarterPlayer":{"StarterPlayerScripts":{"$path":"src-client"}}}}

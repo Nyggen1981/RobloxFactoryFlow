@@ -1,0 +1,10 @@
+# Roblox place files (binary)
+*.rbxl
+*.rbxlx
+
+# Roblox Studio lock files
+*.rbxlx.lock
+*.rbxl.lock
+
+# Sourcemap
+sourcemap.json
