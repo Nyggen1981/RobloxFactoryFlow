@@ -10,6 +10,7 @@ EventHub._verbose = false
 local IMPORTANT_EVENTS = {
 	nodePlaced = true, nodeRemoved = true,
 	connectionAdded = true, connectionRemoved = true, connectionsUpdated = true,
+	autoConnect = true,
 	recipeSet = true, attributesChanged = true,
 }
 

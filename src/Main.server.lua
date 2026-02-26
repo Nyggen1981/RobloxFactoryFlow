@@ -102,6 +102,9 @@ DebugVisualLayer.init(eventBus, Flow, SocketConnector)
 FactoryAPI.setFlow(Flow)
 assert(SocketConnector._flow == FactoryAPI._flow, "Flow instance mismatch: SocketConnector and FactoryAPI must share the same Flow (connections would not appear in worldSnapshot)")
 FactoryAPI.setSocketConnector(SocketConnector)
+-- NodeRenderer subscribes to EventHub; visual spawning is a side-effect of API events.
+-- ensureMachineProximityPrompt callback passed so NodeRenderer can add ProximityPrompts on new machines.
+-- (init here so subscriptions are registered before any placement happens)
 -- Tøm traceId-referanser i køer hver 10. minutt for å begrense minnebruk
 task.spawn(function()
 	while true do
@@ -111,7 +114,8 @@ task.spawn(function()
 		end)
 	end
 end)
--- placeNode/removeNode handlers are set after spawnPlacement is defined (see below)
+local NodeRenderer = require(script.Parent.NodeRenderer)
+-- placeNode/removeNode handlers are set after helper functions are defined (see below)
 -- Forward engine events to EventHub (passive; after logic completes)
 eventBus:on("ItemTransferred", function(data)
 	local fromNode = data.fromNode
@@ -135,8 +139,13 @@ eventBus:on("ItemTransferred", function(data)
 	}
 	EventHub.emit("itemMoved", payload)
 end)
-eventBus:on("ConnectionCreated", function()
+eventBus:on("ConnectionCreated", function(data)
 	FactoryAPI.invalidateSnapshotCache()
+	if not data or data.source ~= "connectSingle" then return end
+	if not FactoryAPI._collisionCheckEnabled then return end
+	local fromId = data.fromNode and data.fromNode.id or "?"
+	local toId = data.toNode and data.toNode.id or "?"
+	EventHub.emit("autoConnect", { fromNodeId = fromId, toNodeId = toId })
 end)
 eventBus:on("connectionsUpdated", function()
 	local connCount = 0
@@ -252,6 +261,7 @@ NodeFactory.setFlow(Flow)
 NodeFactory.setSocketConnector(SocketConnector)
 registerDemoFactoryWithFixedIds()
 AutoBootstrap.run(SocketConnector)
+FactoryAPI.syncPositionRegistry()
 FactoryAPI.invalidateSnapshotCache()
 
 local function applyPersistedRecipes()
@@ -289,14 +299,14 @@ verboseToggleRE.OnServerEvent:Connect(function(player, active)
 	EventHub.setVerbose(active == true)
 end)
 
--- RemoteEvent for BuildSnapPreview: client fires RequestPlaceNode(socketAttachment)
-local requestPlaceNode = ReplicatedStorage:FindFirstChild("RequestPlaceNode")
-if not requestPlaceNode or not requestPlaceNode:IsA("RemoteEvent") then
-	requestPlaceNode = Instance.new("RemoteEvent")
-	requestPlaceNode.Name = "RequestPlaceNode"
-	requestPlaceNode.Parent = ReplicatedStorage
+-- RequestSnapBuild: client fires (prefabName, targetOutputSocket) to place aligned to a socket.
+local requestSnapBuild = ReplicatedStorage:FindFirstChild("RequestSnapBuild")
+if not requestSnapBuild or not requestSnapBuild:IsA("RemoteEvent") then
+	requestSnapBuild = Instance.new("RemoteEvent")
+	requestSnapBuild.Name = "RequestSnapBuild"
+	requestSnapBuild.Parent = ReplicatedStorage
 end
-requestPlaceNode.OnServerEvent:Connect(function(player, prefabName, targetOutSocket)
+requestSnapBuild.OnServerEvent:Connect(function(player, prefabName, targetOutSocket)
 	if not targetOutSocket or not targetOutSocket:IsA("Attachment") then return end
 	if not prefabName or type(prefabName) ~= "string" then return end
 	local cf = computeAlignedCFrame(prefabName, targetOutSocket)
@@ -320,6 +330,7 @@ if not openMachineRecipeGUI or not openMachineRecipeGUI:IsA("RemoteEvent") then
 end
 local function ensureMachineProximityPrompt(machineInstance)
 	if not machineInstance or machineInstance:GetAttribute("NodeType") ~= "Machine" then return end
+	if machineInstance:GetAttribute("ResourceType") then return end
 	local prompt = machineInstance:FindFirstChildOfClass("ProximityPrompt")
 	if not prompt then
 		prompt = Instance.new("ProximityPrompt")
@@ -338,43 +349,38 @@ local function ensureMachineProximityPrompt(machineInstance)
 	end)
 end
 
--- BuildMode: place selected prefab at client ghost pivot. Client sends (prefabName, pivotCFrame); backward compat (pivotCFrame only) = UniversalMachine.
-local PREFAB_CATEGORIES = { "Machines", "Conveyors", "Routing", "Inventory" }
-
+-- BuildMode: place selected prefab at client ghost pivot.
 local function findPrefabTemplate(prefabs, prefabName)
 	if not prefabs or not prefabName then return nil end
 	local t = prefabs:FindFirstChild(prefabName)
-	if t then return t end
-	for _, cat in ipairs(PREFAB_CATEGORIES) do
-		local folder = prefabs:FindFirstChild(cat)
-		if folder then t = folder:FindFirstChild(prefabName); if t then return t end end
+	if t and (t:IsA("Model") or t:IsA("BasePart")) then return t end
+	for _, child in ipairs(prefabs:GetChildren()) do
+		if child:IsA("Folder") then
+			t = child:FindFirstChild(prefabName)
+			if t and (t:IsA("Model") or t:IsA("BasePart")) then return t end
+		end
 	end
 	return nil
 end
 
-local function spawnPlacement(prefabName, instanceId, cframe)
+-- Read NodeType and relevant attributes from a prefab template without cloning.
+local function readPrefabConfig(prefabName)
 	local prefabs = ReplicatedStorage:FindFirstChild("Prefabs")
 	if not prefabs then return nil end
 	local template = findPrefabTemplate(prefabs, prefabName)
 	if not template then return nil end
-	local newInstance = template:Clone()
-	newInstance.Name = prefabName
-	if newInstance:GetAttribute("NodeType") == nil then newInstance:SetAttribute("NodeType", "Machine") end
-	if newInstance:GetAttribute("MaxInputs") == nil then newInstance:SetAttribute("MaxInputs", 4) end
-	if newInstance:GetAttribute("MaxOutputs") == nil then newInstance:SetAttribute("MaxOutputs", 4) end
-	newInstance:SetAttribute("InstanceId", instanceId)
-	newInstance:SetAttribute("IsDemoNode", false)
-	AnchorModel(newInstance)
-	newInstance.Parent = Workspace
-	if newInstance:IsA("Model") then newInstance:PivotTo(cframe) elseif newInstance:IsA("BasePart") then newInstance.CFrame = cframe end
-	local node = NodeFactory.register(newInstance)
-	if node then
-		if not SocketConnector.isBuilding then
-			SocketConnector.connectSingle(newInstance)
-		end
-		if newInstance:GetAttribute("NodeType") == "Machine" then ensureMachineProximityPrompt(newInstance) end
+	local nodeType = template:GetAttribute("NodeType") or "Machine"
+	if nodeType ~= "Resource" and template:GetAttribute("ResourceType") then
+		nodeType = "Resource"
 	end
-	return newInstance
+	return {
+		nodeType = nodeType,
+		inventorySize = template:GetAttribute("InventorySize"),
+		throughput = template:GetAttribute("Throughput"),
+		travelTime = template:GetAttribute("TravelTime"),
+		pullRate = template:GetAttribute("PullRate"),
+		resourceType = template:GetAttribute("ResourceType"),
+	}
 end
 
 local GRID_SIZE = 1
@@ -383,7 +389,6 @@ local function snapToGrid(v)
 end
 
 -- Compute aligned CFrame for a prefab that should snap to a target output socket.
--- Clones a temporary instance to find its InputSocket offset, then computes the CFrame.
 local function computeAlignedCFrame(prefabName, targetOutSocket)
 	if not targetOutSocket or not targetOutSocket:IsA("Attachment") then return nil end
 	local prefabs = ReplicatedStorage:FindFirstChild("Prefabs")
@@ -404,8 +409,46 @@ local function computeAlignedCFrame(prefabName, targetOutSocket)
 	return cf
 end
 
--- FactoryAPI placeNode handler: the single spawn path for all placement.
--- Handles prefab lookup, PivotTo, engine registration, connections, persistence.
+-- Runtime splitter filter selection: ProximityPrompt on splitters opens filter GUI.
+local lastSplitterForPlayer = {}
+local openSplitterFilterGUI = ReplicatedStorage:FindFirstChild("OpenSplitterFilterGUI")
+if not openSplitterFilterGUI or not openSplitterFilterGUI:IsA("RemoteEvent") then
+	openSplitterFilterGUI = Instance.new("RemoteEvent")
+	openSplitterFilterGUI.Name = "OpenSplitterFilterGUI"
+	openSplitterFilterGUI.Parent = ReplicatedStorage
+end
+local function ensureSplitterProximityPrompt(splitterInstance)
+	if not splitterInstance or splitterInstance:GetAttribute("NodeType") ~= "Splitter" then return end
+	local prompt = splitterInstance:FindFirstChildOfClass("ProximityPrompt")
+	if not prompt then
+		prompt = Instance.new("ProximityPrompt")
+		prompt.Name = "ConfigureOutputs"
+		prompt.ActionText = "Configure Outputs"
+		prompt.ObjectText = splitterInstance.Name or "Splitter"
+		prompt.MaxActivationDistance = 8
+		prompt.Parent = splitterInstance
+	end
+	if prompt:GetAttribute("_handlerConnected") then return end
+	prompt:SetAttribute("_handlerConnected", true)
+	prompt.Triggered:Connect(function(player)
+		lastSplitterForPlayer[player] = splitterInstance
+		openSplitterFilterGUI:FireClient(player)
+	end)
+end
+
+-- Initialize NodeRenderer (must happen after prompt helpers are defined)
+local function onNodeCreated(instance)
+	local nodeType = instance:GetAttribute("NodeType")
+	if nodeType == "Machine" and not instance:GetAttribute("ResourceType") then
+		ensureMachineProximityPrompt(instance)
+	elseif nodeType == "Splitter" then
+		ensureSplitterProximityPrompt(instance)
+	end
+end
+NodeRenderer.init(EventHub, SocketConnector, Flow, onNodeCreated)
+
+-- FactoryAPI placeNode handler: purely logical node creation.
+-- Visual spawning is handled by NodeRenderer via the nodePlaced event.
 FactoryAPI.setPlaceNodeHandler(function(config)
 	if not config or not config.type then return nil end
 	local prefabName = config.type
@@ -419,55 +462,55 @@ FactoryAPI.setPlaceNodeHandler(function(config)
 		local snapX, snapY, snapZ = snapToGrid(pos.X), snapToGrid(pos.Y), snapToGrid(pos.Z)
 		cf = type(config.orientation) == "number" and (CFrame.new(snapX, snapY, snapZ) * CFrame.Angles(0, config.orientation, 0)) or CFrame.new(snapX, snapY, snapZ)
 	end
-	local instanceId = positionBasedNodeId(cf, Flow)
-	if not instanceId then instanceId = "Node_" .. math.floor(cf.Position.X) .. "_" .. math.floor(cf.Position.Y) .. "_" .. math.floor(cf.Position.Z) end
-	local newInstance = spawnPlacement(prefabName, instanceId, cf)
-	if not newInstance then return nil end
-	PlacementPersistenceService:AddPlacement(instanceId, prefabName, cf)
-	local node = SocketConnector.getNodeForInstance(newInstance)
-	if node then
-		if config.ownerId ~= nil then
-			node.ownerId = config.ownerId
-		end
-		local snapshotContext = {
-			getPosition = function(n) return SocketConnector.getPositionForNode(n) end,
-			getRotationYaw = function(n) return SocketConnector.getRotationYawForNode(n) end,
-		}
-		local publicNode = NodeAdapter.toPublic(node, snapshotContext)
-		if publicNode then
-			EventHub.emit("nodePlaced", { node = publicNode })
-		end
-		-- (replaced by [API OUT] logging in FactoryAPI)
-		return node.id
+	local nodeId = positionBasedNodeId(cf, Flow)
+	if not nodeId then nodeId = "Node_" .. math.floor(cf.Position.X) .. "_" .. math.floor(cf.Position.Y) .. "_" .. math.floor(cf.Position.Z) end
+
+	local prefabConfig = readPrefabConfig(prefabName)
+	if not prefabConfig then return nil end
+	prefabConfig.id = nodeId
+	prefabConfig.name = prefabName
+
+	local node = NodeFactory.createFromConfig(prefabConfig, Flow)
+	if not node then return nil end
+	Flow.registerNode(node)
+
+	if config.ownerId ~= nil then
+		node.ownerId = config.ownerId
 	end
-	return nil
+
+	if not config._skipPersistence then
+		PlacementPersistenceService:AddPlacement(nodeId, prefabName, cf)
+	end
+
+	local publicNode = NodeAdapter.toPublic(node)
+	EventHub.emit("nodePlaced", {
+		node = publicNode,
+		nodeId = nodeId,
+		prefabName = prefabName,
+		cframe = cf,
+		nodeType = prefabConfig.nodeType,
+	})
+
+	return nodeId
 end)
+-- removeNode handler: purely logical. NodeRenderer handles visual cleanup via nodeRemoved event.
 FactoryAPI.setRemoveNodeHandler(function(nodeId)
 	if not nodeId or type(nodeId) ~= "string" then return end
 	local node = Flow.getNodes()[nodeId]
 	if not node then return end
-	local instance = nil
-	for _, p in ipairs(SocketConnector.getRegisteredPairs()) do
-		if p.node == node then instance = p.instance break end
-	end
-	if not instance or not instance.Parent then return end
 	Flow.unregisterNode(node)
-	SocketConnector.unregisterNodeInstance(instance)
-	local instanceId = instance:GetAttribute("InstanceId")
-	if instanceId then PlacementPersistenceService:RemovePlacement(instanceId) end
+	PlacementPersistenceService:RemovePlacement(nodeId)
 	EventHub.emit("nodeRemoved", { nodeId = nodeId })
-	instance:Destroy()
 end)
 
-local placeMachineAt = ReplicatedStorage:FindFirstChild("PlaceMachineAt")
-if not placeMachineAt or not placeMachineAt:IsA("RemoteEvent") then
-	placeMachineAt = Instance.new("RemoteEvent")
-	placeMachineAt.Name = "PlaceMachineAt"
-	placeMachineAt.Parent = ReplicatedStorage
+-- RequestBuild: client sends (prefabName, pivotCFrame) → FactoryAPI.spawnNode.
+local requestBuild = ReplicatedStorage:FindFirstChild("RequestBuild")
+if not requestBuild or not requestBuild:IsA("RemoteEvent") then
+	requestBuild = Instance.new("RemoteEvent")
+	requestBuild.Name = "RequestBuild"
+	requestBuild.Parent = ReplicatedStorage
 end
-
--- Runtime-plassering via FactoryAPI. Alle nye maskiner får Node_X_Y_Z som ID.
-placeMachineAt.OnServerEvent:Connect(function(player, prefabNameOrCFrame, pivotCFrame)
+requestBuild.OnServerEvent:Connect(function(player, prefabNameOrCFrame, pivotCFrame)
 	local prefabName
 	local pivot
 	if typeof(prefabNameOrCFrame) == "CFrame" then
@@ -478,52 +521,30 @@ placeMachineAt.OnServerEvent:Connect(function(player, prefabNameOrCFrame, pivotC
 		pivot = pivotCFrame
 	end
 	if not pivot or typeof(pivot) ~= "CFrame" then return end
-	local r = FactoryAPI.spawnNode(player, { type = prefabName, position = pivot })
-	if not r.success then
-		-- (failure logged via API trace)
-	end
+	FactoryAPI.spawnNode(player, { type = prefabName, position = pivot })
 end)
 
--- Restore build-mode placements: (1) Workspace-noder har allerede posisjonsbaserte ID-er fra registerDemoFactory, bare anchoring. (2) Spawn fra PlacementPersistenceService med LAGRET instanceId.
+-- Restore build-mode placements via FactoryAPI (logical + visual via NodeRenderer).
 local function restorePlacements()
 	local list = getDemoFactoryNodeInstances()
 	for _, inst in ipairs(list) do
 		AnchorModel(inst)
 	end
 	local placementList = PlacementPersistenceService:GetPlacements()
-	local restored = 0
 	for _, entry in ipairs(placementList or {}) do
 		local prefabName = entry.prefabName
 		local c = entry.c
 		if prefabName and type(c) == "table" and #c >= 12 then
-			local rawId = (entry.instanceId and type(entry.instanceId) == "string" and #entry.instanceId > 0) and entry.instanceId or nil
 			local cf = CFrame.new(c[1], c[2], c[3], c[4], c[5], c[6], c[7], c[8], c[9], c[10], c[11], c[12])
-			local fixedId
-			if rawId and #rawId <= 30 and not rawId:find("-") then
-				fixedId = rawId
-			else
-				fixedId = positionBasedNodeId(cf.Position, Flow)
-			end
-			if spawnPlacement(prefabName, fixedId, cf) then
-				restored = restored + 1
-			end
+			FactoryAPI.placeNode({ type = prefabName, position = cf, _skipPersistence = true })
 		end
 	end
-	local nodeCount = 0
-	for id, _ in pairs(Flow.getNodes()) do
-		nodeCount = nodeCount + 1
-		-- GUID validation (silent in production)
-	end
-	-- Startup summary (silent in production; enable for debugging)
-
 end
 
 -- a) ALLTID bygg fabrikk først: restorePlacements() med faste ID-er. b) Deretter sjekk lagring (HardcodedSave, LastSession). c) Hvis lagring: loadSnapshot. Hvis ingen lagring: fabrikken står i fysisk grunnform uten automatiske oppskrifter.
 task.defer(function()
 	task.wait(0.5)
 	restorePlacements()
-	-- IsDemoNode settes nå eksplisitt: true i registerDemoFactoryWithFixedIds(), false i spawnPlacement().
-	-- markAllCurrentNodesAsDemo() er ikke lenger nødvendig.
 	FactoryAPI.invalidateSnapshotCache()
 	task.wait(2)
 	SocketConnector.scanAndConnect()
@@ -539,31 +560,29 @@ task.defer(function()
 			_G.HasLoaded = true
 			return true
 		end
-		if r and not r.success then
-			-- (loadSnapshot failure logged via API trace)
-		end
 		return false
 	end
 
 	-- 1. HardcodedSave
-	if HardcodedSave and #HardcodedSave > 0 and tryLoadSnapshot(HardcodedSave, "HardcodedSave") then
-		return
+	local loaded = false
+	if HardcodedSave and #HardcodedSave > 0 then
+		loaded = tryLoadSnapshot(HardcodedSave, "HardcodedSave")
 	end
 
 	-- 2. ServerStorage._STUDIO_PERSISTENT_DATA.LastSession.Value (opprettes ved oppstart hvis mangler)
-	local persistentFolder = ServerStorage:FindFirstChild("_STUDIO_PERSISTENT_DATA")
-	if persistentFolder and persistentFolder:FindFirstChild("LastSession") then
-		local json = (persistentFolder.LastSession and persistentFolder.LastSession.Value) and tostring(persistentFolder.LastSession.Value) or ""
-		if json ~= "" then
-			-- Gjenoppretter forrige sesjon
-			if tryLoadSnapshot(json, "_STUDIO_PERSISTENT_DATA") then
-				return
+	if not loaded then
+		local persistentFolder = ServerStorage:FindFirstChild("_STUDIO_PERSISTENT_DATA")
+		if persistentFolder and persistentFolder:FindFirstChild("LastSession") then
+			local json = (persistentFolder.LastSession and persistentFolder.LastSession.Value) and tostring(persistentFolder.LastSession.Value) or ""
+			if json ~= "" then
+				loaded = tryLoadSnapshot(json, "_STUDIO_PERSISTENT_DATA")
 			end
 		end
 	end
 
-	-- Ingen lagret sesjon: fabrikken står i fysisk grunnform (_G.HasLoaded forblir false), ingen oppskrifter settes automatisk.
-	-- Ingen lagret sesjon
+	-- Startup complete: re-sync registry from actual state, then enable collision checking.
+	FactoryAPI.syncPositionRegistry()
+	FactoryAPI.enableCollisionCheck()
 end)
 
 -- Runtime recipe selection: machine attributes MaxInputs, MaxOutputs; CurrentRecipe set when player selects.
@@ -619,6 +638,91 @@ setMachineRecipeRE.OnServerEvent:Connect(function(player, recipeId)
 	end
 end)
 
+-- Splitter filter configuration: GetSplitterOutputInfo + SetSplitterFilters
+local SLOT_NAMES = { "R", "F", "L" }
+local SLOT_DISPLAY = { R = "Right", F = "Forward", L = "Left" }
+local SLOT_INDEX_MAP = { R = 1, F = 2, L = 3 }
+
+local getSplitterOutputInfoRF = ReplicatedStorage:FindFirstChild("GetSplitterOutputInfo")
+if not getSplitterOutputInfoRF or not getSplitterOutputInfoRF:IsA("RemoteFunction") then
+	getSplitterOutputInfoRF = Instance.new("RemoteFunction")
+	getSplitterOutputInfoRF.Name = "GetSplitterOutputInfo"
+	getSplitterOutputInfoRF.Parent = ReplicatedStorage
+end
+
+local function findOutputForSlot(node, slotIndex)
+	if not node or not node._outputs then return nil end
+	for _, out in ipairs(node._outputs) do
+		if out and out.filterSlot == slotIndex and out.node then
+			return out.node
+		end
+	end
+	return nil
+end
+
+getSplitterOutputInfoRF.OnServerInvoke = function(player)
+	local splitter = lastSplitterForPlayer[player]
+	if not splitter or not splitter.Parent then return {} end
+	local node = SocketConnector.getNodeForInstance(splitter)
+	if not node then return {} end
+
+	local outputs = {}
+	for _, slotName in ipairs(SLOT_NAMES) do
+		local idx = SLOT_INDEX_MAP[slotName]
+		local outNode = findOutputForSlot(node, idx)
+		local currentFilter = nil
+		if outNode and node._outputFilters and node._outputFilters[outNode] then
+			currentFilter = node._outputFilters[outNode]
+		elseif node._defaultFilters and node._defaultFilters[idx] then
+			currentFilter = node._defaultFilters[idx]
+		end
+		table.insert(outputs, {
+			slotIndex = idx,
+			slotName = slotName,
+			displayName = SLOT_DISPLAY[slotName],
+			currentFilter = currentFilter,
+			connectedNodeId = outNode and outNode.id or nil,
+		})
+	end
+
+	local allItems = RecipeDatabaseService.getAllItems()
+	local items = {}
+	for _, item in ipairs(allItems or {}) do
+		if item and item.id then
+			table.insert(items, { id = item.id, name = item.name or item.id })
+		end
+	end
+
+	return { outputs = outputs, items = items }
+end
+
+local setSplitterFiltersRE = ReplicatedStorage:FindFirstChild("SetSplitterFilters")
+if not setSplitterFiltersRE or not setSplitterFiltersRE:IsA("RemoteEvent") then
+	setSplitterFiltersRE = Instance.new("RemoteEvent")
+	setSplitterFiltersRE.Name = "SetSplitterFilters"
+	setSplitterFiltersRE.Parent = ReplicatedStorage
+end
+setSplitterFiltersRE.OnServerEvent:Connect(function(player, filterTable)
+	if type(filterTable) ~= "table" then return end
+	local splitter = lastSplitterForPlayer[player]
+	if not splitter or not splitter.Parent then return end
+	local node = SocketConnector.getNodeForInstance(splitter)
+	if not node or not node.setFilter then return end
+
+	for _, slotName in ipairs(SLOT_NAMES) do
+		local value = filterTable[slotName]
+		if value ~= nil and type(value) ~= "string" then continue end
+		local idx = SLOT_INDEX_MAP[slotName]
+		local outNode = findOutputForSlot(node, idx)
+		if outNode then
+			node:setFilter(outNode, value)
+		end
+		node._defaultFilters = node._defaultFilters or {}
+		node._defaultFilters[idx] = value
+		splitter:SetAttribute("Filter" .. slotName, (value and value ~= "") and value or "")
+	end
+end)
+
 -- Remove placed instance (demolish): client sends instanceId; server finds, unregisters, destroys, removes from persistence.
 local removePlacedRE = ReplicatedStorage:FindFirstChild("RemovePlacedInstance")
 if not removePlacedRE or not removePlacedRE:IsA("RemoteEvent") then
@@ -658,11 +762,11 @@ removePlacedRE.OnServerEvent:Connect(function(player, instanceId)
 	end
 end)
 
--- Add ProximityPrompts to existing machines (after bootstrap)
+-- Add ProximityPrompts to existing machines and splitters (after bootstrap)
 for _, pair in ipairs(SocketConnector.getRegisteredPairs()) do
 	local instance = pair.instance
-	if instance and instance.GetAttribute and instance:GetAttribute("NodeType") == "Machine" then
-		ensureMachineProximityPrompt(instance)
+	if instance and instance.GetAttribute then
+		onNodeCreated(instance)
 	end
 end
 

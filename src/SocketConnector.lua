@@ -199,7 +199,8 @@ local function emit(eventName, data)
 	end
 end
 
--- Attribute-driven: create node via NodeFactory when instance (or nearest NodeType ancestor) has NodeType
+-- Attribute-driven: create node via NodeFactory when instance (or nearest NodeType ancestor) has NodeType.
+-- If the instance was already placed via FactoryAPI (has InstanceId + Flow node), just map instance→node.
 local function tryRegisterNodeFromInstance(instance)
 	local nodeInst = getRoot(instance)
 	if not nodeInst then return end
@@ -208,8 +209,14 @@ local function tryRegisterNodeFromInstance(instance)
 	if nodeInst:GetAttribute("NodeType") == nil then return end
 	local flow = SocketConnector._flow
 	if not flow or not flow.registerNode then return end
+	local existingId = nodeInst:GetAttribute("InstanceId")
+	if existingId and flow.getNodes and flow.getNodes()[existingId] then
+		SocketConnector._instanceToNode[nodeInst] = flow.getNodes()[existingId]
+		return
+	end
 	local node = NodeFactory.create(nodeInst, flow)
 	if node then
+		node.id = existingId or nodeInst.Name
 		flow.registerNode(node)
 		SocketConnector.registerNodeInstance(nodeInst, node)
 	end
@@ -284,7 +291,7 @@ end
 function SocketConnector.getPositionForNode(node)
 	local instance = getInstanceForNode(node)
 	if not instance then return nil end
-	local part = (instance:IsA("Model") and instance.PrimaryPart) or (instance:IsA("BasePart") and instance) or instance.PrimaryPart or instance:FindFirstChildWhichIsA("BasePart")
+	local part = (instance:IsA("Model") and instance.PrimaryPart) or (instance:IsA("BasePart") and instance) or instance:FindFirstChildWhichIsA("BasePart")
 	if not part then return nil end
 	return Vector3.new(part.Position.X, part.Position.Y, part.Position.Z)
 end
@@ -293,7 +300,7 @@ end
 function SocketConnector.getRotationYawForNode(node)
 	local instance = getInstanceForNode(node)
 	if not instance then return nil end
-	local part = (instance:IsA("Model") and instance.PrimaryPart) or (instance:IsA("BasePart") and instance) or instance.PrimaryPart or instance:FindFirstChildWhichIsA("BasePart")
+	local part = (instance:IsA("Model") and instance.PrimaryPart) or (instance:IsA("BasePart") and instance) or instance:FindFirstChildWhichIsA("BasePart")
 	if not part then return nil end
 	local look = part.CFrame.LookVector
 	return math.atan2(-look.Z, look.X)
@@ -341,6 +348,7 @@ end
 -- MUST emit NodeRegistered AFTER registration so DebugVisualLayer can create markers/billboards
 function SocketConnector.registerNodeInstance(instance, node)
 	if not instance or not node then return end
+	if not (instance:IsA("BasePart") or instance:IsA("Model")) then return end
 	SocketConnector._instanceToNode[instance] = node
 	local data = { instance = instance, node = node }
 	emit("NodeRegistered", data)
@@ -484,7 +492,7 @@ function SocketConnector.connectSingle(instance)
 			if hasConnection(inEngineNode, outEngineNode) then continue end
 			forceEngineLink(outEngineNode, inEngineNode, outAtt:GetAttribute("Order"))
 			SocketConnector._connectedPairs[outAtt] = inAtt
-			emit("ConnectionCreated", { fromNode = outNode, toNode = inNode, fromAttachment = outAtt, toAttachment = inAtt })
+			emit("ConnectionCreated", { fromNode = outNode, toNode = inNode, fromAttachment = outAtt, toAttachment = inAtt, source = "connectSingle" })
 			break
 		end
 	end

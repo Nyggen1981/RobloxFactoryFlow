@@ -14,7 +14,7 @@ local GuiService = game:GetService("GuiService")
 
 local BUILD_KEY = Enum.KeyCode.B
 local ROTATE_KEY = Enum.KeyCode.R
-local DEMOLISH_MODE_KEY = Enum.KeyCode.Five
+local DEMOLISH_MODE_KEY = Enum.KeyCode.Zero
 local CATEGORY_PREV_KEY = Enum.KeyCode.Q
 local CATEGORY_NEXT_KEY = Enum.KeyCode.E
 local GHOST_TRANSPARENCY = 0.5
@@ -119,9 +119,9 @@ local function cycleCategoryGroup(groupNumber)
 	ghostOffsetY = nil
 end
 
--- Keys 1-4 = group 1-4 (key 5 = remove mode)
 local GROUP_KEYS = {
 	[Enum.KeyCode.One] = 1, [Enum.KeyCode.Two] = 2, [Enum.KeyCode.Three] = 3, [Enum.KeyCode.Four] = 4,
+	[Enum.KeyCode.Five] = 5, [Enum.KeyCode.Six] = 6, [Enum.KeyCode.Seven] = 7, [Enum.KeyCode.Eight] = 8, [Enum.KeyCode.Nine] = 9,
 }
 
 local function getPrefab(prefabName)
@@ -213,17 +213,13 @@ local function updateGhostPosition()
 	elseif ghost:IsA("BasePart") then ghost.CFrame = cf end
 end
 
-local function getPlaceMachineAtRemote()
-	local rem = ReplicatedStorage:FindFirstChild("PlaceMachineAt")
-	return (rem and rem:IsA("RemoteEvent")) and rem or nil
-end
+local requestBuildRE = ReplicatedStorage:WaitForChild("RequestBuild", 10)
 
 local function tryPlaceGhost()
 	if not buildModeActive or not ghost or not currentPrefabName then return end
-	local rem = getPlaceMachineAtRemote()
-	if not rem then return end
+	if not requestBuildRE then return end
 	local pivot = ghost:IsA("Model") and ghost:GetPivot() or ghost.CFrame
-	rem:FireServer(currentPrefabName, pivot)
+	requestBuildRE:FireServer(currentPrefabName, pivot)
 end
 
 -- Hotbar: one row of 4 group buttons (1–4). Press same key to cycle prefabs in that folder. Centered at bottom.
@@ -232,13 +228,13 @@ screenGui.Name = "BuildModeHotbar"
 screenGui.ResetOnSpawn = false
 screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 
-local HOTBAR_WIDTH = 700
 local HOTBAR_HEIGHT = 60
 local hotbarFrame = Instance.new("Frame")
 hotbarFrame.Name = "Hotbar"
-hotbarFrame.Size = UDim2.new(0, HOTBAR_WIDTH, 0, HOTBAR_HEIGHT)
-hotbarFrame.Position = UDim2.new(0.5, -HOTBAR_WIDTH / 2, 1, -HOTBAR_HEIGHT - 8)
-hotbarFrame.AnchorPoint = Vector2.new(0, 0)
+hotbarFrame.AutomaticSize = Enum.AutomaticSize.X
+hotbarFrame.Size = UDim2.new(0, 0, 0, HOTBAR_HEIGHT)
+hotbarFrame.Position = UDim2.new(0.5, 0, 1, -HOTBAR_HEIGHT - 8)
+hotbarFrame.AnchorPoint = Vector2.new(0.5, 0)
 hotbarFrame.BackgroundColor3 = Color3.fromRGB(28, 28, 30)
 hotbarFrame.BorderSizePixel = 0
 hotbarFrame.Visible = false
@@ -284,7 +280,7 @@ hintLayout.SortOrder = Enum.SortOrder.LayoutOrder
 hintLayout.VerticalAlignment = Enum.VerticalAlignment.Center
 hintLayout.Parent = hintBar
 
-local debugActive = false
+local debugActive = true
 
 local function createHintLabel(name, text, order, parent)
 	local lbl = Instance.new("TextLabel")
@@ -335,6 +331,9 @@ rotateHintCorner.Parent = rotateHint
 
 -- Debug toggle RemoteEvent (server creates it; client waits)
 local toggleDebugRE = ReplicatedStorage:WaitForChild("ToggleDebugVisuals", 10)
+if toggleDebugRE and debugActive then
+	toggleDebugRE:FireServer(true)
+end
 
 -- Verbose event filter toggle (F5)
 local verboseActive = false
@@ -358,12 +357,28 @@ local COLOR_BTN_SELECTED = Color3.fromRGB(70, 110, 170)
 local COLOR_DELETE_BTN = Color3.fromRGB(60, 45, 45)
 local COLOR_DELETE_BTN_ACTIVE = Color3.fromRGB(140, 60, 60)
 
+local pointer = Instance.new("Frame")
+pointer.Name = "DemolishPointer"
+pointer.Size = UDim2.new(0, 24, 0, 24)
+pointer.Position = UDim2.new(0, 0, 0, 0)
+pointer.AnchorPoint = Vector2.new(0.5, 0.5)
+pointer.BackgroundColor3 = Color3.fromRGB(220, 80, 80)
+pointer.BorderSizePixel = 0
+pointer.Visible = false
+pointer.Parent = screenGui
+
+local pointerCorner = Instance.new("UICorner")
+pointerCorner.CornerRadius = UDim.new(1, 0)
+pointerCorner.Parent = pointer
+
 -- Display name overrides for category buttons
 local categoryDisplayNames = {
 	Conveyors = "Toggle Conveyors",
 	Inventory = "Toggle Storage",
 	Machines = "Toggle Machines",
 	Routing = "Toggle Routing",
+	Sinks = "Toggle Sinks",
+	Sink = "Toggle Sinks",
 }
 
 local function getGroupButtonLabel(groupNumber)
@@ -380,12 +395,12 @@ local function buildGroupButtons()
 	for _, c in ipairs(groupRow:GetChildren()) do
 		if c:IsA("GuiObject") then c:Destroy() end
 	end
-	-- Buttons 1-4: build groups
-	for i = 1, math.min(4, #categoryOrder) do
+	local maxGroups = math.min(9, #categoryOrder)
+	for i = 1, maxGroups do
 		local catName = categoryOrder[i]
 		local btn = Instance.new("TextButton")
 		btn.Name = "Group" .. i
-		btn.Size = UDim2.new(0, 132, 0, 46)
+		btn.Size = UDim2.new(0, 120, 0, 46)
 		btn.BackgroundColor3 = (catName == currentCategory) and not removeModeActive and COLOR_BTN_SELECTED or COLOR_BTN
 		btn.BorderSizePixel = 0
 		btn.Text = getGroupButtonLabel(i)
@@ -402,17 +417,16 @@ local function buildGroupButtons()
 			buildGroupButtons()
 		end)
 	end
-	-- Button 5: Delete (always visible for info; click or press 5 to toggle)
 	local deleteBtn = Instance.new("TextButton")
-	deleteBtn.Name = "Group5"
-	deleteBtn.Size = UDim2.new(0, 132, 0, 46)
+	deleteBtn.Name = "DeleteBtn"
+	deleteBtn.Size = UDim2.new(0, 120, 0, 46)
 	deleteBtn.BackgroundColor3 = removeModeActive and COLOR_DELETE_BTN_ACTIVE or COLOR_DELETE_BTN
 	deleteBtn.BorderSizePixel = 0
-	deleteBtn.Text = "5 Toggle Delete\n" .. (removeModeActive and "(on)" or "(off)")
+	deleteBtn.Text = "0 Delete\n" .. (removeModeActive and "(on)" or "(off)")
 	deleteBtn.TextColor3 = Color3.new(1, 1, 1)
 	deleteBtn.TextSize = 12
 	deleteBtn.TextWrapped = true
-	deleteBtn.LayoutOrder = 5
+	deleteBtn.LayoutOrder = maxGroups + 1
 	deleteBtn.Parent = groupRow
 	deleteBtn.MouseButton1Click:Connect(function()
 		removeModeActive = not removeModeActive
@@ -481,21 +495,6 @@ removeBarFill.Parent = removeBarBg
 local removeBarCorner = Instance.new("UICorner")
 removeBarCorner.CornerRadius = UDim.new(0, 4)
 removeBarCorner.Parent = removeBarBg
-
--- Peker når fjerne-modus er på (tast 5)
-local pointer = Instance.new("Frame")
-pointer.Name = "DemolishPointer"
-pointer.Size = UDim2.new(0, 24, 0, 24)
-pointer.Position = UDim2.new(0, 0, 0, 0)
-pointer.AnchorPoint = Vector2.new(0.5, 0.5)
-pointer.BackgroundColor3 = Color3.fromRGB(220, 80, 80)
-pointer.BorderSizePixel = 0
-pointer.Visible = false
-pointer.Parent = screenGui
-
-local pointerCorner = Instance.new("UICorner")
-pointerCorner.CornerRadius = UDim.new(1, 0)
-pointerCorner.Parent = pointer
 
 -- Raycast from mouse (same as ghost) to hit placed modules with InstanceId.
 local function getRemoveTarget(): (Instance?, string?)
@@ -575,11 +574,9 @@ UserInputService.InputBegan:Connect(function(input, gameProcessed)
 		rKeyPressedAt = tick()
 		return
 	end
-	-- 1-4: cycle prefabs in that group (or exit delete mode and switch to that group)
 	local groupNum = GROUP_KEYS[input.KeyCode]
-	if groupNum then
+	if groupNum and groupNum <= #categoryOrder then
 		if removeModeActive then
-			-- In delete mode: pressing 1-4 exits delete and selects that group
 			removeModeActive = false
 			buildModeActive = true
 			pointer.Visible = false

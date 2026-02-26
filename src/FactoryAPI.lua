@@ -18,8 +18,11 @@ FactoryAPI._placeNodeHandler = nil
 FactoryAPI._removeNodeHandler = nil
 FactoryAPI._lastAction = {} -- [userId] = tick() for rate limiting
 FactoryAPI._snapshotCache = { data = nil, time = 0 }
+FactoryAPI._positionRegistry = {} -- "X_Y_Z" -> nodeId
+FactoryAPI._collisionCheckEnabled = false -- starts disabled; enabled after startup
 
 local RATE_LIMIT_SEC = 0.05
+local GRID_SIZE = 1
 local SNAPSHOT_CACHE_TTL = 0.5
 local MAX_ATTRIBUTES = 50
 local MAX_STRING_LEN = 128
@@ -77,6 +80,56 @@ local function pcallErr(thunk)
 		return err("InternalNodeError: " .. tostring(errMsg))
 	end
 	return nil
+end
+
+-- ValidationService: spatial collision detection via snapped-position registry.
+local function snapToGrid(v)
+	return math.floor(v / GRID_SIZE + 0.5) * GRID_SIZE
+end
+
+local function positionKey(pos)
+	return snapToGrid(pos.X) .. "_" .. snapToGrid(pos.Y) .. "_" .. snapToGrid(pos.Z)
+end
+
+local function extractPosition(posOrCF)
+	if typeof(posOrCF) == "CFrame" then return posOrCF.Position end
+	return posOrCF
+end
+
+-- Returns (isBlocked: bool, occupantNodeId: string?).
+-- selfNodeId: if provided, the same nodeId is allowed to re-register (not a collision).
+local function isPositionOccupied(pos, selfNodeId)
+	if not FactoryAPI._collisionCheckEnabled then return false, nil end
+	local key = positionKey(pos)
+	local occupant = FactoryAPI._positionRegistry[key]
+	if occupant == nil then return false, nil end
+	if selfNodeId and occupant == selfNodeId then return false, nil end
+	print("[ValidationService] PositionOccupied at " .. key .. " by " .. tostring(occupant))
+	return true, occupant
+end
+
+local function registerPosition(pos, nodeId)
+	FactoryAPI._positionRegistry[positionKey(pos)] = nodeId
+end
+
+local function unregisterPosition(pos)
+	FactoryAPI._positionRegistry[positionKey(pos)] = nil
+end
+
+local function unregisterPositionByNodeId(nodeId)
+	for key, id in pairs(FactoryAPI._positionRegistry) do
+		if id == nodeId then
+			FactoryAPI._positionRegistry[key] = nil
+			return
+		end
+	end
+end
+
+function FactoryAPI.enableCollisionCheck()
+	FactoryAPI._collisionCheckEnabled = true
+	local count = 0
+	for _ in pairs(FactoryAPI._positionRegistry) do count += 1 end
+	print("[ValidationService] Collision check ENABLED | Registry: " .. count .. " positions")
 end
 
 -- Invalidate snapshot cache so next getWorldSnapshot recomputes. Does NOT modify the flow graph; the graph is updated only by Flow.connect (e.g. from SocketConnector or FactoryAPI.connectNodes).
@@ -147,6 +200,23 @@ function FactoryAPI.setPlaceNodeHandler(handler)
 	FactoryAPI._placeNodeHandler = handler
 end
 
+-- Sync position registry from existing flow nodes (call after demo/bootstrap startup).
+function FactoryAPI.syncPositionRegistry()
+	local flow = FactoryAPI._flow
+	local sc = FactoryAPI._socketConnector
+	if not flow or not flow.getNodes then return end
+	FactoryAPI._positionRegistry = {}
+	for nodeId, node in pairs(flow.getNodes()) do
+		local pos = nil
+		if sc and sc.getPositionForNode then
+			pos = sc.getPositionForNode(node)
+		end
+		if pos then
+			registerPosition(pos, nodeId)
+		end
+	end
+end
+
 function FactoryAPI.setRemoveNodeHandler(handler)
 	FactoryAPI._removeNodeHandler = handler
 end
@@ -186,6 +256,14 @@ function FactoryAPI.placeNode(config)
 		local attOk, attErr = validateAttributesTable(config.attributes)
 		if not attOk then return err(attErr) end
 	end
+	-- ValidationService: collision check on snapped position
+	local rawPos = extractPosition(position)
+	local occupied, occupantId = isPositionOccupied(rawPos)
+	if occupied then
+		local r = err("PositionOccupied")
+		apiOut("placeNode", r)
+		return r
+	end
 	local handler = FactoryAPI._placeNodeHandler
 	if not handler or type(handler) ~= "function" then return err("placeNode handler not set — call FactoryAPI.setPlaceNodeHandler() first") end
 	local handlerConfig = table.clone(config)
@@ -198,11 +276,15 @@ function FactoryAPI.placeNode(config)
 	if not handlerOk then return err("placeNode handler error: " .. tostring(handlerErr)) end
 	if not nodeId then return err("place failed — handler returned nil (prefab '" .. tostring(nodeType) .. "' may not exist in ReplicatedStorage.Prefabs)") end
 	if type(nodeId) ~= "string" or #nodeId == 0 then return err("place failed (handler returned invalid nodeId: " .. tostring(nodeId) .. ")") end
+	registerPosition(rawPos, nodeId)
 	if type(config.attributes) == "table" then
 		for k, v in pairs(config.attributes) do
 			if k and type(k) == "string" then
 				local r = FactoryAPI.setAttribute(nil, nodeId, k, v)
-				if not r.success then return r end
+				if not r.success then
+					unregisterPosition(rawPos)
+					return r
+				end
 			end
 		end
 	end
@@ -521,6 +603,7 @@ function FactoryAPI.removeNode(playerOrInstance, nodeId)
 	if not handler or type(handler) ~= "function" then local r = err("removeNode handler not set"); apiOut("removeNode", r); return r end
 	local e = pcallErr(function() handler(nodeId) end)
 	if e then apiOut("removeNode", e); return e end
+	unregisterPositionByNodeId(nodeId)
 	invalidateSnapshotCache()
 	local r = ok(nil)
 	apiOut("removeNode", r)
@@ -555,6 +638,7 @@ function FactoryAPI.removeNodeByInstance(instance)
 		if connector and type(connector.setInstanceRemoving) == "function" then
 			connector:setInstanceRemoving(root, false)
 		end
+		unregisterPositionByNodeId(node.id)
 	end
 	if root and root.Parent then
 		pcall(function() root:Destroy() end)
@@ -757,6 +841,12 @@ function FactoryAPI.setTransform(player, nodeId, transform)
 		end
 	end
 	if not newCF then return err("could not build CFrame") end
+	local newPos = newCF.Position
+	local occupied = isPositionOccupied(newPos, nodeId)
+	if occupied then
+		return err("PositionOccupied")
+	end
+	unregisterPositionByNodeId(nodeId)
 	local e = pcallErr(function()
 		if instance.PivotTo and type(instance.PivotTo) == "function" then
 			instance:PivotTo(newCF)
@@ -778,6 +868,7 @@ function FactoryAPI.setTransform(player, nodeId, transform)
 		if publicNode then EventHub.emit("nodeMoved", { node = publicNode }) end
 	end)
 	if e then return e end
+	registerPosition(newPos, nodeId)
 	invalidateSnapshotCache()
 	return ok(nil)
 end
@@ -1276,7 +1367,7 @@ function FactoryAPI.loadSnapshot(snapshotData)
 				cframe = CFrame.new(x, y, z)
 			end
 		end
-		local config = { type = prefabName, position = cframe, ownerId = entry.ownerId }
+		local config = { type = prefabName, position = cframe, ownerId = entry.ownerId, _skipPersistence = true }
 		local newId
 		local okCreate, errCreate = pcall(function()
 			newId = placeHandler(config)

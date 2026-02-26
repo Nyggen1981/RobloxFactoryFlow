@@ -2,7 +2,7 @@
 	BuildSnapPreview.client.lua - Client-side only.
 	Realtime snapping preview when placing new nodes. No flow logic.
 	Requires: Tool named "BuildTool" (or set BuildSnapPreviewEnabled in ReplicatedStorage),
-	          ReplicatedStorage.RequestPlaceNode (RemoteEvent),
+	          ReplicatedStorage.RequestSnapBuild (RemoteEvent),
 	          optional ReplicatedStorage.BuildSnapPreview.PreviewModel (Model to clone).
 ]]
 
@@ -32,7 +32,7 @@ local currentTargetSocket = nil
 local snapMode = "OutputToInput" -- "OutputToInput" = we have output, find InputSocket; "InputToOutput" = we have input, find OutputSocket
 
 local function getRemoteEvent()
-	local rem = ReplicatedStorage:FindFirstChild("RequestPlaceNode")
+	local rem = ReplicatedStorage:FindFirstChild("RequestSnapBuild")
 	if rem and rem:IsA("RemoteEvent") then return rem end
 	return nil
 end

@@ -34,13 +34,15 @@ local function save()
 	if placements == nil then return end
 	local key = getListKey()
 	local data = placements
-	local success, err = pcall(function()
-		local ds = DataStoreService:GetDataStore(DATASTORE_NAME)
-		ds:SetAsync(key, data)
+	task.spawn(function()
+		local success, err = pcall(function()
+			local ds = DataStoreService:GetDataStore(DATASTORE_NAME)
+			ds:SetAsync(key, data)
+		end)
+		if not success then
+			warn("[Placement] Save error:", tostring(err))
+		end
 	end)
-	if not success then
-		warn("[Placement] Save error:", tostring(err))
-	end
 end
 
 local PlacementPersistenceService = {}

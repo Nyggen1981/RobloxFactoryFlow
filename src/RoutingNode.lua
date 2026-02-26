@@ -118,8 +118,8 @@ local function getEligibleOutputSet(self, peekId, outputsOverride)
 		if not node then continue end
 		local f = filters[node]
 		if f == nil and defaults then
-			local slot = outEntry.filterSlot or i
-			f = defaults[slot] or defaults[i]
+			local slot = outEntry.filterSlot
+			if slot then f = defaults[slot] end
 		end
 		if f ~= self.FILTER_NONE and f ~= nil and f ~= self.FILTER_ANY and filterMatchesItem(f, peekId) then
 			table.insert(itemMatch, node)
@@ -132,8 +132,8 @@ local function getEligibleOutputSet(self, peekId, outputsOverride)
 		if not node then continue end
 		local f = filters[node]
 		if f == nil and defaults then
-			local slot = outEntry.filterSlot or i
-			f = defaults[slot] or defaults[i]
+			local slot = outEntry.filterSlot
+			if slot then f = defaults[slot] end
 		end
 		if f ~= self.FILTER_NONE and (f == self.FILTER_ANY or f == nil) then
 			table.insert(anyOutputs, node)
@@ -302,8 +302,8 @@ function RoutingNode:tryTakeItem(requestingNode)
 	for i, outEntry in ipairs(uniqueOutputs) do
 		if outEntry and outEntry.node == requestingNode then
 			local filterSlot = outEntry.filterSlot
-			if self._outputFilters[requestingNode] == nil and self._defaultFilters then
-				local def = (filterSlot and self._defaultFilters[filterSlot]) or self._defaultFilters[i]
+			if self._outputFilters[requestingNode] == nil and self._defaultFilters and filterSlot then
+				local def = self._defaultFilters[filterSlot]
 				if def then self._outputFilters[requestingNode] = def end
 			end
 			break
@@ -415,12 +415,13 @@ function RoutingNode:getDebugText(): string
 		end
 		return "[ROUTE-MERGE] " .. (#inCounts > 0 and table.concat(inCounts, "+") or "0") .. " = " .. total
 	end
-	local slotLabels = { "R", "F", "L" }
+	local slotLabels = { [1] = "R", [2] = "F", [3] = "L" }
 	local filterParts = {}
 	for i, outEntry in ipairs(self._outputs or {}) do
 		local node = outEntry and outEntry.node
-		local f = node and self._outputFilters[node] or (self._defaultFilters and self._defaultFilters[i])
-		local label = slotLabels[i] or tostring(i)
+		local slot = outEntry and outEntry.filterSlot
+		local f = node and self._outputFilters[node] or (self._defaultFilters and slot and self._defaultFilters[slot])
+		local label = (slot and slotLabels[slot]) or tostring(i)
 		local fStr = (f == nil or f == self.FILTER_ANY) and "Any" or (f == self.FILTER_NONE and "Off") or f:gsub("Ingot$", ""):gsub("Bar$", ""):gsub("Ore$", "O")
 		table.insert(filterParts, label .. ":" .. fStr)
 	end

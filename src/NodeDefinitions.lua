@@ -38,6 +38,12 @@ NodeDefinitions.definitions = {
 		attributes = { pullRate = "number" },
 		cost = { { itemId = "IronPlate", amount = 40 }, { itemId = "CopperWire", amount = 25 } },
 	},
+	ResourceNode = {
+		maxInputs = 0,
+		maxOutputs = 0,
+		attributes = { ResourceType = "string" },
+		cost = {},
+	},
 	-- Aliases (samme def som over)
 	Machine = "ProcessorNode",
 	Conveyor = "TransportNode",
@@ -45,6 +51,7 @@ NodeDefinitions.definitions = {
 	Splitter = "RoutingNode",
 	Merger = "RoutingNode",
 	Sink = "SinkNode",
+	Resource = "ResourceNode",
 }
 
 function NodeDefinitions.get(flowType)

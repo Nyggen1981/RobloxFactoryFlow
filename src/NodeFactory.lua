@@ -2,6 +2,11 @@
 	NodeFactory - Attribute-driven node creation.
 	ALIAS_MAP: "Machine"→ProcessorNode, "Conveyor"→TransportNode, "Splitter"/"Merger"→RoutingNode, "Storage"→StorageNode (ProcessorNode+isStorage).
 	Eksisterende bygg og lagringsfiler bruker gamle NodeType; Flow.createNode og NodeDefinitions resolver alias.
+
+	Two creation paths:
+	  create(instance, flow)       – reads NodeType from instance attributes (demo/bootstrap)
+	  createFromConfig(config, flow) – reads from a config table (API-driven placement)
+	Both return a bare node object; caller is responsible for registerNode / registerNodeInstance.
 ]]
 
 local NodeFactory = {}
@@ -18,6 +23,7 @@ local ALIAS_MAP = {
 	Merger = "RoutingNode",
 	Storage = "StorageNode",
 	Sink = "SinkNode",
+	Resource = "ResourceNode",
 }
 
 local function getAttr(instance, name, default)
@@ -71,6 +77,9 @@ function NodeFactory.create(instance, flow)
 	if not nodeType or type(nodeType) ~= "string" then return nil end
 
 	nodeType = nodeType :: string
+	if nodeType ~= "Resource" and instance:GetAttribute("ResourceType") then
+		nodeType = "Resource"
+	end
 	local nameRaw = getAttr(instance, "MachineId", instance.Name)
 	local name = (nameRaw and tostring(nameRaw)) or instance.Name or instance.ClassName
 	local throughput = getAttrNumber(instance, "Throughput", nil)
@@ -131,6 +140,105 @@ function NodeFactory.create(instance, flow)
 	if nodeType == "Sink" then
 		local pullRate = getAttrNumber(instance, "PullRate", 10)
 		return flow.SinkNode and flow.SinkNode.new({ pullRate = pullRate }) or nil
+	end
+
+	if nodeType == "Resource" then
+		local node = flow.Node and flow.Node.new("ResourceNode") or nil
+		if node then
+			node._isResource = true
+			node._resourceType = getAttr(instance, "ResourceType", nil)
+		end
+		return node
+	end
+
+	return nil
+end
+
+-- Create a Flow node from a config table (no instance required).
+-- config = { nodeType, id, name?, inventorySize?, throughput?, travelTime?, pullRate?, recipe?, filters?, isStorage? }
+-- Does NOT register in Flow or SocketConnector; caller must do that.
+function NodeFactory.createFromConfig(config, flow)
+	if not config or not flow then return nil end
+	local nodeType = config.nodeType
+	if not nodeType or type(nodeType) ~= "string" then return nil end
+
+	local name = config.name or config.id or "Node"
+	local inventorySize = config.inventorySize and tonumber(config.inventorySize) or nil
+	local throughput = config.throughput and tonumber(config.throughput) or nil
+
+	if nodeType == "Machine" then
+		local recipe = nil
+		if config.recipe and type(config.recipe) == "string" then
+			recipe = RecipeDefinitions.getRecipe(config.recipe)
+		end
+		local allowedInputs = nil
+		if recipe and recipe.inputs then
+			allowedInputs = {}
+			for itemId, _ in pairs(recipe.inputs) do
+				allowedInputs[itemId] = true
+			end
+		end
+		local node = flow.ProcessorNode and flow.ProcessorNode.new({
+			name = name,
+			recipe = recipe,
+			allowedInputs = allowedInputs,
+			maxInput = inventorySize or 1000,
+		}) or nil
+		if node and config.id then node.id = config.id end
+		return node
+	end
+
+	if nodeType == "Conveyor" or nodeType == "Sving" or nodeType == "CurvedConveyor" then
+		local travelTime = config.travelTime and tonumber(config.travelTime) or nil
+		local node = flow.TransportNode and flow.TransportNode.new({
+			flowRate = throughput or 2,
+			capacity = inventorySize or 100,
+			travelTime = travelTime,
+		}) or nil
+		if node and config.id then node.id = config.id end
+		return node
+	end
+
+	if nodeType == "Splitter" or nodeType == "Merger" then
+		local node = flow.RoutingNode and flow.RoutingNode.new() or nil
+		if node and nodeType == "Splitter" and config.filters and type(config.filters) == "table" then
+			node._defaultFilters = node._defaultFilters or {}
+			for i, v in ipairs(config.filters) do
+				if v and type(v) == "string" and #v > 0 then
+					node._defaultFilters[i] = v
+				end
+			end
+		end
+		if node and config.id then node.id = config.id end
+		return node
+	end
+
+	if nodeType == "Storage" then
+		local node = flow.ProcessorNode and flow.ProcessorNode.new({
+			name = name,
+			recipe = nil,
+			maxInput = inventorySize or 1000,
+			isStorage = true,
+		}) or nil
+		if node and config.id then node.id = config.id end
+		return node
+	end
+
+	if nodeType == "Sink" then
+		local pullRate = config.pullRate and tonumber(config.pullRate) or 10
+		local node = flow.SinkNode and flow.SinkNode.new({ pullRate = pullRate }) or nil
+		if node and config.id then node.id = config.id end
+		return node
+	end
+
+	if nodeType == "Resource" then
+		local node = flow.Node and flow.Node.new("ResourceNode") or nil
+		if node then
+			node._isResource = true
+			node._resourceType = config.resourceType
+			if config.id then node.id = config.id end
+		end
+		return node
 	end
 
 	return nil

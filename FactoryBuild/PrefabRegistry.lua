@@ -22,4 +22,7 @@ return {
 	Inventory = {
 		"Storage",
 	},
+	Sinks = {
+		"Sink",
+	},
 }
