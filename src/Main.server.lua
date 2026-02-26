@@ -531,13 +531,21 @@ local function restorePlacements()
 		AnchorModel(inst)
 	end
 	local placementList = PlacementPersistenceService:GetPlacements()
-	for _, entry in ipairs(placementList or {}) do
+	local needsSave = false
+	for i, entry in ipairs(placementList or {}) do
 		local prefabName = entry.prefabName
 		local c = entry.c
 		if prefabName and type(c) == "table" and #c >= 12 then
 			local cf = CFrame.new(c[1], c[2], c[3], c[4], c[5], c[6], c[7], c[8], c[9], c[10], c[11], c[12])
-			FactoryAPI.placeNode({ type = prefabName, position = cf, _skipPersistence = true })
+			local nodeId = FactoryAPI.placeNode({ type = prefabName, position = cf, _skipPersistence = true })
+			if nodeId and nodeId ~= entry.instanceId then
+				PlacementPersistenceService:UpdateEntry(i, { instanceId = nodeId })
+				needsSave = true
+			end
 		end
+	end
+	if needsSave then
+		PlacementPersistenceService:SaveNow()
 	end
 end
 
